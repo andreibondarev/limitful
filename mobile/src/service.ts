@@ -18,7 +18,7 @@ const FRONT_MS = 60_000; // how often to sync while the app is on screen
 const BACK_MS = 5 * 60_000; // the least time between syncs while it is not
 const AGAIN_MS = 60_000; // a pendant at the edge of reach comes and goes; do not sync every time
 
-type Running = { key: string; engine: Engine; note(what: string): Promise<void>; notes(limit: number): Promise<Note[]>; end(): void };
+type Running = { linked: boolean; engine: Engine; note(what: string): Promise<void>; notes(limit: number): Promise<Note[]>; end(): void };
 
 let running: Promise<Running> | null = null;
 let runningKey: string | null = null;
@@ -47,6 +47,7 @@ async function once(why: string): Promise<void> {
   lastPassMs = Date.now();
   const where = front() ? "" : ", in the background";
   await now.engine.cycle();
+  if (now !== await running) return;
   const { pendant, received, waiting, problem, ended, left } = now.engine.status;
   // Cut short with more to fetch: go again as soon as the pendant is back, not a minute later.
   const more = pendant === "idle" && left > 0 && (ended === "dropped" || ended === "stalled");
@@ -54,7 +55,7 @@ async function once(why: string): Promise<void> {
   const outcome =
     pendant === "error" ? `failed: ${problem}`
     : pendant === "away" ? "pendant not in range"
-    : `${received} pages copied (${ended}), ${left} still on the pendant, ${waiting} waiting for the computer`;
+    : `${received} pages copied (${ended}), ${left} still on the pendant${!now.linked ? "" : ", " + waiting + " waiting for the computer"}`;
   if (!front() || why !== "timer" || received > 0) await now.note(`Sync (${why}${where}): ${outcome}`).catch(() => {});
   if (alerting && pendant === "idle") {
     await alerts.synced(Date.now(), now.engine.status.hoursFree).catch(() => {});
@@ -87,8 +88,8 @@ export function start(saved: Saved): void {
   live = saved.live;
   alerting = saved.alerts;
   if (!alerting) alerts.off().catch(() => {});
-  else if (saved.token && front()) alerts.allow().catch(() => {});
-  if (!saved.token) return stop();
+  else if (saved.local && front()) alerts.allow().catch(() => {});
+  if (!saved.local) return stop();
   const key = `${saved.address}\n${saved.token}`;
   if (runningKey === key) return;
   stop();
@@ -96,7 +97,8 @@ export function start(saved: Saved): void {
   const token = saved.token;
   const mine = (async (): Promise<Running> => {
     const queue = await openQueue();
-    const engine = new Engine({ radio, queue, computer: computer(saved.address, token), freeWhen: () => freeWhen,
+    const engine = new Engine({ radio, queue, stopped: () => runningKey !== key,
+      computer: token ? computer(saved.address, token) : undefined, freeWhen: () => freeWhen,
       live: () => live, onHeard: () => woken("audio"),
     });
     const unsubscribe = engine.subscribe((next) => {
@@ -108,7 +110,7 @@ export function start(saved: Saved): void {
     const timer = setInterval(() => front() && pass("timer").catch(() => {}), FRONT_MS);
     const appState = AppState.addEventListener("change", (state) => state === "active" && pass("opened").catch(() => {}));
     return {
-      key, engine, note: queue.note, notes: queue.notes,
+      linked: !!token, engine, note: queue.note, notes: queue.notes,
       end: () => { unsubscribe(); stopWakes(); clearInterval(timer); appState.remove(); },
     };
   })();
@@ -116,7 +118,9 @@ export function start(saved: Saved): void {
   mine.then(() => {
     if (running !== mine) return;
     watch();
-    pass(front() ? "opened" : "started").catch(() => {});
+    const begin = () => { if (running === mine) pass(front() ? "opened" : "started").catch(() => {}); };
+    if (passing) passing.then(begin, begin);
+    else begin();
   });
 }
 
@@ -139,7 +143,7 @@ async function boot(): Promise<void> {
   storedPendant = await loadPendant();
   remember(storedPendant);
   const saved = await load();
-  if (saved?.token) start(saved);
+  if (saved?.local) start(saved);
 }
 
 /** Done once per launch. Settings are safe to read after it. */

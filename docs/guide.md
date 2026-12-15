@@ -401,15 +401,21 @@ without opening anything to the internet, and encrypts the connection. With
 Tailscale on the computer, the QR code in Settings, Phone is for its Tailscale
 address, which works at home too; the Wi-Fi address is written under it. Do not forward the port on your router.
 
+To enable HTTPS on the phone listener, start Limitful with
+`LIMITFUL_PHONE_CERT` set to the PEM certificate chain and
+`LIMITFUL_PHONE_KEY` to its private key. Set `LIMITFUL_PHONE_HOST` to the
+hostname on the certificate. Use a certificate trusted by the phone. Restart
+the server and check the address in Settings, Phone starts with `https://`.
+If either file is missing or invalid, the listener stays closed. Without
+either setting, it uses HTTP.
+
 ### The phone app (experimental)
 
-`mobile/` holds an app for iPhone and Android that does one thing the page
-cannot: it copies recordings off the pendant over Bluetooth while you are away
-from the computer, and passes them on when the computer is in reach. The
-computer still transcribes and keeps everything, and the app shows the same
-Lifelog page. **It has been run on one iPhone with one real pendant, and not
-on Android**, and it is not in the app stores: you build it yourself (see
-[mobile/README.md](../mobile/README.md)).
+[Build the app for iPhone or Android](../mobile/README.md). A computer is
+optional after installation. The earlier Bluetooth client ran on one real
+iPhone and pendant. The new library, playback and transcription have been
+exercised on an iOS simulator with synthetic audio. Test with expendable
+recordings before relying on it.
 
 - **The pendant talks to one device.** While it remembers the computer it
   refuses the phone. Make it forget first, with the USB cable: Settings,
@@ -419,12 +425,35 @@ on Android**, and it is not in the app stores: you build it yourself (see
   on the phone does the syncing and the computer cannot.
   Once the phone has handed recordings over, the computer stops trying by
   itself until it reaches the pendant again.
-- **Sign in** with the address and passcode from Settings, Phone, as above.
-- **When the pendant deletes a recording.** By default only once the computer
-  has it, so away from the computer the audio is on the pendant and the phone
-  both. The app's **Free up the pendant away from the computer** switch
-  deletes it from the pendant as soon as the phone has it; until you are back,
-  the phone then holds the only copy.
+- **Choose where audio stays.** With **Set up on this phone**, the pendant
+  can clear its copy once the phone has saved it. Deleting the app or losing
+  the phone could lose everything. **Keep audio on the pendant too** waits
+  for a computer to receive the audio. Without one, the pendant can fill up.
+  Change this later under Pendant.
+- **Listen and search.** The phone stores short recordings of up to about
+  two minutes each. Tap one to play or name it. **Enable offline transcription**
+  downloads Whisper Tiny (78 MB) from Hugging Face and checks the file.
+  Transcription runs locally while the app is open. Search matches recording
+  names and transcript text. The phone stores its own reminders and names.
+- **Connect a computer** under Pendant for optional backup. Use the address
+  and passcode from Settings, Phone. Use HTTPS or a private encrypted network.
+  This sends all pending pages and changes the release policy to wait for
+  computer receipt. Already uploaded pages remain on the phone. The computer
+  applies its own transcription, pause and summary settings.
+- **Archive** saves desktop transcripts, summaries and reminders for offline
+  reading. Check off a computer reminder offline to send the change later in
+  the same session. Renaming a desktop conversation and using Ask require a
+  connection. Ask uses the computer's configured model. The web client is
+  available under Archive for imports and administration.
+- **Older audio.** New connections also download earlier dated pendant audio
+  in batches while the app is open and more than 1 GiB is free. Turn this
+  off under Pendant. Older installations can opt in there after upgrading the
+  computer. Imported files remain on the computer.
+- **Separate copies.** Disconnecting preserves local recordings. A pause or
+  deletion on the computer does not erase the phone's copies. Delete a local
+  recording from its playback screen to stop future downloads of the same
+  audio. Delete desktop copies separately. A transfer already underway can
+  still finish.
 - The bar at the bottom says what the pendant is doing and how much audio is
   waiting on the phone. Tap it for battery, space left and **Sync now**.
 - **Tell me when syncing stops** sends a notification if nothing has come from

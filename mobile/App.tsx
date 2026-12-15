@@ -2,7 +2,8 @@ import { StatusBar } from "expo-status-bar";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
-  AppState,
+  Alert,
+  Image,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -18,14 +19,15 @@ import {
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { WebView } from "react-native-webview";
 
+import { Lifelog } from "./src/Lifelog";
 import type { Status } from "./src/engine";
 import type { Note } from "./src/queue";
-import { signIn, tidyAddress } from "./src/server";
+import { client, signIn, tidyAddress } from "./src/server";
 import { booted, recent, start, stop, subscribe, syncNow } from "./src/service";
 import { type Saved, load, save } from "./src/settings";
 import { computerLine, pendantLine } from "./src/words";
 
-type Colours = { bg: string; panel: string; ink: string; muted: string; accent: string; onAccent: string; line: string; bad: string };
+export type Colours = { bg: string; panel: string; ink: string; muted: string; accent: string; onAccent: string; line: string; bad: string };
 const LIGHT: Colours = { bg: "#eef2ef", panel: "#ffffff", ink: "#13201a", muted: "#5e6e66", accent: "#0b6b58", onAccent: "#ffffff", line: "#d5ddd8", bad: "#a3341f" };
 const DARK: Colours = { bg: "#0f1613", panel: "#18211d", ink: "#e4ece7", muted: "#8fa097", accent: "#63d2b6", onAccent: "#0f1613", line: "#2a3530", bad: "#ff9b85" };
 
@@ -43,13 +45,12 @@ export default function App() {
   // Syncing follows the sign-in, whichever screen is up.
   useEffect(() => {
     if (saved === undefined) return;
-    if (saved?.token) start(saved);
+    if (saved?.local) start(saved);
     else stop();
   }, [saved]);
 
   const change = useCallback((next: Saved) => {
-    setSaved(next);
-    save(next).catch(() => {});
+    save(next).then(() => setSaved(next)).catch(() => Alert.alert("Could not save your settings."));
   }, []);
 
   return (
@@ -60,14 +61,22 @@ export default function App() {
           <View style={styles.centre}>
             <ActivityIndicator color={colours.accent} />
           </View>
-        ) : saved?.token ? (
-          <Home saved={saved} token={saved.token} change={change} colours={colours} />
+        ) : saved?.local ? (
+          <Home saved={saved} change={change} colours={colours} />
         ) : (
-          <SignIn address={saved?.address ?? ""} colours={colours}
-            done={(address, token) => change({
-              address, token, freeWhen: saved?.freeWhen ?? "computer",
-              alerts: saved?.alerts ?? true, live: saved?.live ?? false,
+          <ScrollView contentContainerStyle={[styles.form, { flexGrow: 1, justifyContent: "center", gap: 18 }]}>
+            <Image source={require("./assets/icon.png")} style={{ width: 76, height: 76, borderRadius: 19 }} />
+            <Text style={{ fontSize: 38, fontWeight: "800", letterSpacing: -1.6, color: colours.ink }}>Limitful</Text>
+            <Text style={[styles.title, { color: colours.ink }]}>Your Lifelog lives on this phone.</Text>
+            <Text style={[styles.body, { color: colours.muted }]}>Keep your pendant nearby and accept the Bluetooth request. If it’s paired elsewhere, forget the old pairing over USB first. Button pairing erases recordings.</Text>
+            <Text style={[styles.body, { color: colours.muted }]}>Once audio is saved here, the pendant can erase its copy. Until you connect a backup, losing your phone or deleting this app means losing those recordings.</Text>
+            <Button colours={colours} label="Set up on this phone" onPress={() => change({
+              local: true, address: saved?.address ?? "", token: null, freeWhen: "phone", alerts: true, live: false, speech: false, restore: true,
             })} />
+            <Button colours={colours} label="Keep audio on the pendant too" quiet onPress={() => change({
+              local: true, address: saved?.address ?? "", token: null, freeWhen: "computer", alerts: true, live: false, speech: false, restore: true,
+            })} />
+          </ScrollView>
         )}
       </SafeAreaView>
     </SafeAreaProvider>
@@ -83,6 +92,13 @@ function SignIn({ address: known, done, colours }: { address: string; done: (add
 
   const go = async () => {
     if (!address.trim() || !passcode) return setProblem("Enter the address and the passcode.");
+    if (!/^https:\/\//i.test(address.trim())) {
+      const allowed = await new Promise<boolean>(resolve => Alert.alert(
+        "Connect over HTTP?", "Anyone able to read this connection could see the passcode, recordings and transcripts. Only continue on a trusted private network.",
+        [{ text: "Cancel", style: "cancel", onPress: () => resolve(false) },
+          { text: "Connect", onPress: () => resolve(true) }]));
+      if (!allowed) return;
+    }
     setBusy(true);
     setProblem(null);
     try {
@@ -101,7 +117,8 @@ function SignIn({ address: known, done, colours }: { address: string; done: (add
         <Text style={[styles.title, { color: colours.ink }]}>Connect to your Lifelog</Text>
         <Text style={[styles.body, { color: colours.muted }]}>
           On your computer, open the Lifelog, go to Settings, Phone, and turn on phone access. It shows the address to
-          type here.
+          type here. Connecting sends all pending recordings to that computer and downloads its transcripts, reminders and saved pendant recordings. These take up space on this phone.
+          Use HTTPS for encryption. HTTP sends your passcode and recordings in clear text. Only use HTTP on a trusted private network.
         </Text>
         <Text style={[styles.label, { color: colours.ink }]}>Address</Text>
         <TextInput style={input} value={address} onChangeText={setAddress} placeholder="192.168.1.20:4748"
@@ -111,15 +128,17 @@ function SignIn({ address: known, done, colours }: { address: string; done: (add
         <TextInput style={input} value={passcode} onChangeText={setPasscode} secureTextEntry autoCapitalize="none"
           autoCorrect={false} onSubmitEditing={go} returnKeyType="go" accessibilityLabel="Passcode" />
         {problem ? <Text style={[styles.body, { color: colours.bad }]} accessibilityRole="alert">{problem}</Text> : null}
-        <Button label={busy ? "Connecting" : "Connect"} onPress={go} disabled={busy} colours={colours} />
+        <Button label={busy ? "Connecting" : "Connect and sync"} onPress={go} disabled={busy} colours={colours} />
       </ScrollView>
     </KeyboardAvoidingView>
   );
 }
 
-function Home({ saved, token, change, colours }: { saved: Saved; token: string; change: (next: Saved) => void; colours: Colours }) {
+function Home({ saved, change, colours }: { saved: Saved; change: (next: Saved) => void; colours: Colours }) {
   const [status, setStatus] = useState<Status | null>(null);
   const [open, setOpen] = useState(false);
+  const [linking, setLinking] = useState(false);
+  const [web, setWeb] = useState(false);
   const [page, setPage] = useState<"loading" | "shown" | "unreachable">("loading");
   const [attempt, setAttempt] = useState(0);
   const [now, setNow] = useState(Date.now());
@@ -134,23 +153,33 @@ function Home({ saved, token, change, colours }: { saved: Saved; token: string; 
     if (open) recent(12).then(setNotes).catch(() => {});
   }, [open, status?.lastSyncMs]);
 
-  const signOut = () => change({ ...saved, token: null });
+  const signOut = () => {
+    setWeb(false);
+    change({ ...saved, token: null });
+    if (saved.token) client(saved.address, saved.token)("/api/logout", {}).catch(() => {});
+  };
   // The app has the session as a token; the page needs it as a cookie, and this address swaps one for the other.
   const source = useMemo(
-    () => ({ uri: `${saved.address}/api/adopt`, headers: { Authorization: `Bearer ${token}` } }),
-    [saved.address, token],
+    () => ({ uri: `${saved.address}/api/adopt`, headers: { Authorization: `Bearer ${saved.token}` } }),
+    [saved.address, saved.token],
   );
-  const second = status ? computerLine(status) : null;
+  const second = status && saved.token ? computerLine(status) : null;
 
   return (
     <View style={{ flex: 1 }}>
-      <View style={{ flex: 1 }}>
+      {linking ? <>
+        <Button quiet label="Cancel" colours={colours} onPress={() => setLinking(false)} />
+        <SignIn address={saved.address} colours={colours} done={(address, token) => {
+          change({ ...saved, address, token, restore: true, freeWhen: "computer" });
+          setLinking(false);
+        }} />
+      </> : web && saved.token ? <View style={{ flex: 1 }}>
+        <Button quiet label="Back to phone" colours={colours} onPress={() => setWeb(false)} />
         {page === "unreachable" ? (
           <View style={[styles.centre, { padding: 24 }]}>
             <Text style={[styles.title, { color: colours.ink, textAlign: "center" }]}>Your computer is out of reach</Text>
             <Text style={[styles.body, { color: colours.muted, textAlign: "center" }]}>
-              The Lifelog lives on your computer at {saved.address}. Recordings are still copied from the pendant to
-              this phone, and passed on when the computer is in reach again.
+              Your phone library is available offline. The web client at {saved.address} needs a connection.
             </Text>
             <Button label="Try again" colours={colours} onPress={() => {
               setPage("loading");
@@ -165,7 +194,8 @@ function Home({ saved, token, change, colours }: { saved: Saved; token: string; 
             allowsInlineMediaPlayback mediaPlaybackRequiresUserAction={false} allowsBackForwardNavigationGestures
             pullToRefreshEnabled />
         )}
-      </View>
+      </View> : <Lifelog colours={colours} saved={saved} change={change} status={status}
+        settings={() => setOpen(true)} web={() => { setPage("loading"); setWeb(true); }} />}
       <Pressable onPress={() => setOpen(true)} accessibilityRole="button" accessibilityHint="Shows pendant and sync details"
         style={[styles.strip, { backgroundColor: colours.panel, borderTopColor: colours.line }]}>
         {status?.pendant === "syncing" || status?.pendant === "connecting" || status?.pendant === "looking" ? (
@@ -197,17 +227,33 @@ function Home({ saved, token, change, colours }: { saved: Saved; token: string; 
             ) : null}
             <Button label="Sync now" colours={colours} onPress={() => { syncNow(); }}
               disabled={!status || status?.pendant === "syncing" || status?.pendant === "connecting" || status?.pendant === "looking"} />
+            <Text style={[styles.label, { color: colours.ink }]}>Computer backup</Text>
+            {saved.token ? <>
+              <Text style={[styles.small, { color: colours.muted }]}>{saved.address}</Text>
+              <View style={styles.row}>
+                <Text style={[styles.label, { color: colours.ink, flex: 1 }]}>Download earlier pendant audio</Text>
+                <Switch accessibilityLabel="Download earlier pendant audio" value={saved.restore}
+                  onValueChange={restore => change({ ...saved, restore })} trackColor={{ true: colours.accent }} />
+              </View>
+              <Text style={[styles.small, { color: colours.muted }]}>Disconnecting keeps local recordings. Any pending reminder changes for this session will stop syncing.</Text>
+              <Button label="Disconnect computer" quiet colours={colours} onPress={() => {
+                setOpen(false); signOut();
+              }} />
+            </> : <Button label="Connect a computer" quiet colours={colours} onPress={() => {
+              setOpen(false); setLinking(true);
+            }} />}
             <View style={[styles.row, { borderTopColor: colours.line }]}>
               <View style={{ flex: 1, gap: 4 }}>
-                <Text style={[styles.label, { color: colours.ink }]} nativeID="free-label">Free up the pendant away from the computer</Text>
+                <Text style={[styles.label, { color: colours.ink }]} nativeID="free-label">Free space after saving on this phone</Text>
                 <Text style={[styles.small, { color: colours.muted }]}>
-                  Off: a recording is deleted from the pendant only once your computer has it. On: it is deleted as
-                  soon as it is on this phone, so the pendant never fills up on a trip, and until you are back this
-                  phone holds the only copy.
+                  When on, this phone may hold the only copy. When off, audio stays on the pendant until a computer confirms receipt. Without a backup the pendant can fill up.
                 </Text>
               </View>
               <Switch value={saved.freeWhen === "phone"} accessibilityLabelledBy="free-label"
-                onValueChange={(on) => change({ ...saved, freeWhen: on ? "phone" : "computer" })}
+                onValueChange={(on) => on ? Alert.alert("Free space on the pendant?", "After syncing, this phone may hold the only copy of your audio.", [
+                  { text: "Cancel", style: "cancel" },
+                  { text: "Allow", onPress: () => change({ ...saved, freeWhen: "phone" }) },
+                ]) : change({ ...saved, freeWhen: "computer" })}
                 trackColor={{ true: colours.accent }} />
             </View>
             <View style={[styles.row, { borderTopColor: colours.line }]}>
@@ -245,16 +291,6 @@ function Home({ saved, token, change, colours }: { saved: Saved; token: string; 
                 </View>
               </View>
             ) : null}
-            <View style={[styles.row, { borderTopColor: colours.line }]}>
-              <View style={{ flex: 1, gap: 4 }}>
-                <Text style={[styles.label, { color: colours.ink }]}>Computer</Text>
-                <Text style={[styles.small, { color: colours.muted }]}>{saved.address}</Text>
-              </View>
-              <Button label="Sign out" quiet colours={colours} onPress={() => {
-                setOpen(false);
-                signOut();
-              }} />
-            </View>
           </ScrollView>
         </SafeAreaView>
         </View>
