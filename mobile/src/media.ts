@@ -3,7 +3,7 @@ import { File, Paths } from "expo-file-system";
 import { opusDecode, opusStart, opusStop } from "expo-opus";
 import { AppState } from "react-native";
 import { initWhisper } from "whisper.rn/index";
-import { unpack, wav } from "./audio";
+import { envelope, unpack, wav } from "./audio";
 import { toHex } from "./pendant/bytes";
 import { openQueue } from "./queue";
 
@@ -36,7 +36,7 @@ export async function install() {
   }
 }
 
-export async function renderAudio(id: number, purpose: "play" | "speech") {
+export async function renderAudio(id: number, purpose: "play" | "speech", peaks?: (values: number[]) => void) {
   const pages = await (await openQueue()).library.audio(id);
   const pcm: Uint8Array[] = [];
   // The decoder has one state. Never interleave two clips.
@@ -52,7 +52,8 @@ export async function renderAudio(id: number, purpose: "play" | "speech") {
   } finally {
     opusStop();
   }
-  const file = new File(Paths.cache, purpose + ".wav");
+  peaks?.(envelope(pcm, 64));
+  const file = new File(Paths.cache, purpose + "-" + id + ".wav");
   file.create({ overwrite: true });
   await file.write(wav(pcm));
   return file;

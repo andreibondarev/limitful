@@ -57,3 +57,20 @@ export function wav(pcm: Uint8Array[]) {
   word(40, size);
   return concat(head, ...pcm);
 }
+
+// Peak envelope of the decoded mono, 16-bit little-endian samples.
+export function envelope(pcm: Uint8Array[], count: number) {
+  const peaks = Array<number>(count).fill(0);
+  const bytes = pcm.reduce((sum, chunk) => sum + chunk.length, 0);
+  let offset = 0;
+  for (const chunk of pcm) {
+    const view = new DataView(chunk.buffer, chunk.byteOffset, chunk.length);
+    for (let i = 0; i + 1 < chunk.length; i += 2) {
+      const bucket = Math.floor(count * (offset + i) / bytes);
+      peaks[bucket] = Math.max(peaks[bucket], Math.abs(view.getInt16(i, true)));
+    }
+    offset += chunk.length;
+  }
+  const max = Math.max(1, ...peaks);
+  return peaks.map(p => Math.sqrt(p / max));
+}

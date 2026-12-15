@@ -156,3 +156,18 @@ test("a restart after upload still asks the computer to process its pages", asyn
   expect(finish).toHaveBeenCalledOnce();
   expect(await queue.needsFinish!()).toBe(false);
 });
+
+test("local calendar counts full days, paginates clips and searches across midnight", async () => {
+  const { library, db } = await prepare(database());
+  const day = new Date(2026, 2, 8).getTime();
+  const next = new Date(2026, 2, 9).getTime();
+  for (const start of [day - 1, day, next - 1, next]) {
+    await db.runAsync("INSERT INTO clips(start,duration,title) VALUES (?,5000,'Sample')", start);
+  }
+  const dates = await library.dates();
+  expect(dates.map(d => d.total)).toEqual([1, 2, 1]);
+  expect(dates[1].duration).toBe(10000);
+  expect((await library.clips("", 1, day))[0].start).toBe(next - 1);
+  expect((await library.clips("", 5, day)).map(c => c.start)).toEqual([next - 1, day]);
+  expect(await library.clips("sample", 5, day)).toHaveLength(4);
+});

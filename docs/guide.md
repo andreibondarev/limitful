@@ -430,11 +430,16 @@ recordings before relying on it.
   the phone could lose everything. **Keep audio on the pendant too** waits
   for a computer to receive the audio. Without one, the pendant can fill up.
   Change this later under Pendant.
-- **Listen and search.** The phone stores short recordings of up to about
-  two minutes each. Tap one to play or name it. **Enable offline transcription**
+- **Browse recordings.** Lifelog opens on the latest day with recordings.
+  A dot under a date marks a day with audio. Tap the date heading to browse
+  older days. Search covers names and transcripts across all days.
+- **Listen and read.** The phone stores short recordings of up to about
+  two minutes each. Tap the play button to listen or the recording to read
+  its transcript. Tap the waveform to jump to a moment, or the title to
+  rename the recording. **Enable offline transcription**
   downloads Whisper Tiny (78 MB) from Hugging Face and checks the file.
-  Transcription runs locally while the app is open. Search matches recording
-  names and transcript text. The phone stores its own reminders and names.
+  Transcription runs locally while the app is open. The phone stores its
+  own reminders and names.
 - **Connect a computer** under Pendant for optional backup. Use the address
   and passcode from Settings, Phone. Use HTTPS or a private encrypted network.
   This sends all pending pages and changes the release policy to wait for
@@ -454,8 +459,8 @@ recordings before relying on it.
   recording from its playback screen to stop future downloads of the same
   audio. Delete desktop copies separately. A transfer already underway can
   still finish.
-- The bar at the bottom says what the pendant is doing and how much audio is
-  waiting on the phone. Tap it for battery, space left and **Sync now**.
+- Tap the pendant status beside the Limitful logo or open **Settings**
+  to check battery, space left and pending uploads, or choose **Sync now**.
 - **Tell me when syncing stops** sends a notification if nothing has come from
   the pendant for four hours, or it has under four hours of room left. One
   that would come between 10 at night and 8 in the morning waits until 8:30.
@@ -464,8 +469,8 @@ recordings before relying on it.
   reach or its battery level moves; it then syncs, at most every five
   minutes. The phone has been seen to start the app this way, but how often
   it syncs over a day with the phone locked has not been measured. Swiping
-  the app away in the app switcher stops it until you open it again. Tap the
-  bar and read **Lately** to see when it last synced and why.
+  the app away in the app switcher stops it until you open it again. Open
+  **Settings → Show sync history** to see when it last synced and why.
 - **Sync as you talk (experimental)** adds a third reason to wake: the pendant
   tells the phone whenever it hears something. It still records to its own
   storage. What this costs the pendant's battery has not been measured.

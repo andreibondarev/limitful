@@ -42,4 +42,4 @@ listener and page endpoints.
 For a device check, sync a short non-sensitive phrase, enable transcription,
 then use airplane mode to verify playback and search after reopening. Connect
 the desktop, verify its copy and check that the phone can still play the
-recording after upload. Check **Pendant → Lately** over a locked-screen day.
+recording after upload. Check **Settings → Show sync history** over a locked-screen day.

@@ -1,4 +1,5 @@
 import type { SQLiteDatabase } from "expo-sqlite";
+import { shiftDay } from "./dates";
 import { unpack } from "./audio";
 
 export type Clip = { id: number; start: number; duration: number; title: string; transcript: string | null };
@@ -59,7 +60,16 @@ export async function migrate(db: SQLiteDatabase) {
 
 export function library(db: SQLiteDatabase) {
   return {
-    clips(query: string, limit: number) {
+    dates() {
+      return db.getAllAsync<{ start: number; total: number; duration: number }>(
+        `SELECT max(start) AS start, count(*) AS total, sum(duration) AS duration FROM clips
+        GROUP BY date(start / 1000, 'unixepoch', 'localtime') ORDER BY max(start) DESC`);
+    },
+    clips(query: string, limit: number, day?: number) {
+      if (day !== undefined && !query) {
+        return db.getAllAsync<Clip>(`SELECT * FROM clips WHERE start >= ? AND start < ?
+          ORDER BY start DESC, id DESC LIMIT ?`, day, shiftDay(day, 1), limit);
+      }
       return db.getAllAsync<Clip>(`SELECT * FROM clips WHERE instr(lower(title || ' ' || coalesce(transcript,'')),lower(?)) > 0
         ORDER BY start DESC, id DESC LIMIT ?`, query, limit);
     },
