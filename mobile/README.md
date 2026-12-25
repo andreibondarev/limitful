@@ -1,15 +1,16 @@
 # Limitful for the phone (experimental)
 
 The phone pairs directly with the pendant and keeps the Lifelog in SQLite.
-Play, name, search and delete recordings, transcribe with Whisper Tiny and
-keep reminders offline. Connect a computer for backup, summaries, Ask and
+Play, name, search, share, export and delete recordings, transcribe with
+Whisper Tiny and keep reminders offline. Connect a computer for backup, summaries, Ask and
 the web client. See [setup and data retention](../docs/guide.md#the-phone-app-experimental).
 
 **Start with expendable recordings and choose Keep audio on the pendant too.**
-The new standalone flow has been tested with synthetic audio on an iOS
-simulator. Locked-screen reliability and battery use on real devices are
+The standalone flow has run on an iPhone simulator and an Android emulator,
+with sample recordings and no pendant. Locked-screen reliability and battery use on real devices are
 unmeasured. The previous Bluetooth implementation was tested on one iPhone
-and one pendant (firmware 1.1.20). Android needs device testing.
+and one pendant (firmware 1.1.20). Android has never been
+tried with a pendant. No pendant? Choose **Look around with sample recordings**.
 
 ## Building it
 
@@ -33,6 +34,11 @@ removes that limit). A release build that runs without the computer nearby:
 npm run typecheck
 npm test
 ```
+
+`npm run typecheck` and the tests need no phone. On each pull request GitHub also
+builds both apps, walks through them with sample recordings (`.maestro/`) and
+keeps the Android app and screenshots with the run. Releasing is described in
+[docs/phone-release.md](../docs/phone-release.md).
 
 Tests exercise the wire format, interrupted sync and release policy with a
 simulated pendant, the SQLite schema, upgrade, retries, archive downloads,

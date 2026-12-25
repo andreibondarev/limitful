@@ -84,7 +84,7 @@ export function client(address: string, token: string) {
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       ...(data && { method: "POST", body: JSON.stringify(data) }),
     });
-    if (reply.status === 401) throw new SignedOut("Reconnect your computer under Pendant.");
+    if (reply.status === 401) throw new SignedOut("Reconnect your computer under Settings.");
     if (!reply.ok) throw new Error((await reply.text()).slice(0, 180) || "Could not reach your archive.");
     if (path === "/api/ask") {
       const result = JSON.parse((await reply.text()).trim().split("\n").pop() || "{}");
