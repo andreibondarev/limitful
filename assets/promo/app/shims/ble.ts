@@ -49,3 +49,4 @@ export const onWake = (_: (why: Wake) => void) => () => {};
 export const remember = (id: string | null) => { known = id; };
 export const remembered = () => known;
 export const watch = () => {};
+export const letGo = async () => {};

@@ -29,7 +29,7 @@ const stand = {
   "expo-sqlite": shim("sqlite.ts"),
 };
 for (const name of ["expo-font", "expo-status-bar", "react-native-webview", "react-native-safe-area-context", "expo-secure-store", "expo-file-system",
-  "expo-audio", "@expo-google-fonts/outfit/400Regular", "@expo-google-fonts/outfit/500Medium", "@expo-google-fonts/outfit/600SemiBold"]) stand[name] = shim("native.tsx");
+  "expo-audio", "expo", "expo-constants", "expo-sharing", "@expo-google-fonts/outfit/400Regular", "@expo-google-fonts/outfit/500Medium", "@expo-google-fonts/outfit/600SemiBold"]) stand[name] = shim("native.tsx");
 
 export async function bundle() {
   const made = await build({

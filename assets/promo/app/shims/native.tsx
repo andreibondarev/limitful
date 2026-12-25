@@ -25,7 +25,15 @@ export const setItemAsync = async (key: string, value: string) => void kept.set(
 export const deleteItemAsync = async (key: string) => void kept.delete(key);
 
 // expo-file-system
-export const Paths = { availableDiskSpace: 64 * 1024 ** 3 };
+export const Paths = { availableDiskSpace: 64 * 1024 ** 3, cache: "", document: "" };
+export class File { exists = false; size = 0; uri = ""; delete() {} }
+export class Directory { exists = false; delete() {} list() { return []; } }
+
+// expo, expo-constants and expo-sharing: no native modules, so nothing that is Android's alone is shown.
+export const requireOptionalNativeModule = () => null;
+export const isAvailableAsync = async () => false;
+export const shareAsync = async () => {};
+export default { expoConfig: { version: "1.0.0" } };
 
 // expo-audio: a player that keeps time and makes no sound. The driver lays the recording over the video.
 class Quiet {
@@ -35,6 +43,8 @@ class Quiet {
   play() { this.since = Date.now(); this.playing = true; }
   pause() { this.at = this.currentTime; this.playing = false; }
   async seekTo(to: number) { this.at = to; this.since = Date.now(); }
+  setActiveForLockScreen() {}
+  clearLockScreenControls() {}
 }
 export const setAudioModeAsync = async () => {};
 export const useAudioPlayer = () => useState(() => new Quiet())[0];

@@ -5,6 +5,7 @@ import { clips, envelope } from "../recordings";
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
 let have = false;
 export const installed = () => have;
+export const uninstall = () => { have = false; };
 export async function install() { await wait(700); have = true; }
 
 export async function renderAudio(id: number, _purpose: "play" | "speech", peaks?: (values: number[]) => void) {
@@ -22,4 +23,5 @@ export async function transcribe(active: () => boolean, updated: () => void) {
     await library.transcribed(clip, said?.text ?? "");
     updated();
   }
+  return 0;
 }
