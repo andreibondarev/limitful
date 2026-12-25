@@ -13,6 +13,11 @@ adb root; adb wait-for-device
 adb install -r "$apk"
 cd "$out"
 maestro test --debug-output "$out/debug" "$flows/samples.yaml"
+maestro test --debug-output "$out/debug" "$flows/export.yaml"
+adb pull /data/data/$app/cache/share "$out/share"
+python3 "$flows/../scripts/check_export.py" "$out"/share/*.zip
+rm -r "$out/share"
+adb shell pm clear $app
 for permission in BLUETOOTH_SCAN BLUETOOTH_CONNECT POST_NOTIFICATIONS; do
   adb shell pm grant $app android.permission.$permission
 done
