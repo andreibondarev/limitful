@@ -414,7 +414,7 @@ either setting, it uses HTTP.
 [Build the app for iPhone or Android](../mobile/README.md). A computer is
 optional after installation. The earlier Bluetooth client ran on one real
 iPhone and pendant. The new library, playback and transcription have been
-exercised on an iOS simulator with synthetic audio. Test with expendable
+exercised on an iPhone simulator and an Android emulator with sample recordings. Test with expendable
 recordings before relying on it.
 
 - **The pendant talks to one device.** While it remembers the computer it
@@ -429,7 +429,7 @@ recordings before relying on it.
   can clear its copy once the phone has saved it. Deleting the app or losing
   the phone could lose everything. **Keep audio on the pendant too** waits
   for a computer to receive the audio. Without one, the pendant can fill up.
-  Change this later under Pendant.
+  Change this later under Settings.
 - **Browse recordings.** Lifelog opens on the latest day with recordings.
   A dot under a date marks a day with audio. Tap the date heading to browse
   older days. Search covers names and transcripts across all days.
@@ -440,7 +440,18 @@ recordings before relying on it.
   downloads Whisper Tiny (78 MB) from Hugging Face and checks the file.
   Transcription runs locally while the app is open. The phone stores its
   own reminders and names.
-- **Connect a computer** under Pendant for optional backup. Use the address
+- **Share and export.** Share a recording's audio or transcript from its own
+  screen. **Settings → Export recordings** makes a zip for each month, with
+  the pendant's own audio, a transcript for each day and your reminders. Do
+  this now and then if the phone holds your only copy.
+- **Erase everything on this phone**, under Settings, removes recordings,
+  transcripts, reminders, the speech model and the connection to a computer.
+  Copies on the pendant and computer stay.
+- **Listen with the screen locked.** The lock screen shows the recording and
+  its controls.
+- **No pendant yet?** Choose **Look around with sample recordings** on the
+  first screen. **Settings → Set up my pendant** removes them.
+- **Connect a computer** under Settings for optional backup. Use the address
   and passcode from Settings, Phone. Use HTTPS or a private encrypted network.
   This sends all pending pages and changes the release policy to wait for
   computer receipt. Already uploaded pages remain on the phone. The computer
@@ -452,7 +463,7 @@ recordings before relying on it.
   available under Archive for imports and administration.
 - **Older audio.** New connections also download earlier dated pendant audio
   in batches while the app is open and more than 1 GiB is free. Turn this
-  off under Pendant. Older installations can opt in there after upgrading the
+  off under Settings. Older installations can opt in there after upgrading the
   computer. Imported files remain on the computer.
 - **Separate copies.** Disconnecting preserves local recordings. A pause or
   deletion on the computer does not erase the phone's copies. Delete a local
@@ -471,6 +482,11 @@ recordings before relying on it.
   it syncs over a day with the phone locked has not been measured. Swiping
   the app away in the app switcher stops it until you open it again. Open
   **Settings → Show sync history** to see when it last synced and why.
+- **Syncing with the app off screen (Android).** The app stays connected and
+  shows a notification while it does. Turn it off with **Sync in the
+  background**. Some makers' phones stop apps anyway: if syncing halts, set
+  Limitful's battery use to unrestricted in Android's settings. **This has not
+  been tried with a real pendant.**
 - **Sync as you talk (experimental)** adds a third reason to wake: the pendant
   tells the phone whenever it hears something. It still records to its own
   storage. What this costs the pendant's battery has not been measured.

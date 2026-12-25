@@ -65,6 +65,12 @@ cd mobile && npm ci && npm run typecheck && npm test
   Ask and the optional web client.
 - `src/library.ts` indexes clips in SQLite. `src/audio.ts` unpacks pendant
   frames. `src/media.ts` decodes Opus, plays WAV and runs Whisper.
+- `src/bundle.ts`, `src/ogg.ts` and `src/share.ts` export recordings.
+  `src/demo.ts` adds the sample recordings, whose audio
+  `scripts/make_demo.py` cuts from the promo video's.
+- `modules/background-sync` is the Android foreground service that keeps
+  Bluetooth and timers going off screen. `plugins/android.js` sets up signing
+  and permissions when `expo prebuild` writes the native projects.
 - `src/archive.ts` caches desktop days, queues reminder changes and restores
   historical audio through authenticated GET requests to `/api/pages` with
   an `after` cursor. POST to the same path still uploads recordings.
@@ -72,6 +78,8 @@ cd mobile && npm ci && npm run typecheck && npm test
 On the computer, the app uses `/api/login` with `"token": true`, an
 `Authorization: Bearer` header, `/api/adopt` (the token as a cookie for the web
 view), `/api/pages` and `/api/pages/finish`, all in `web.py`.
+
+Building and publishing a version: [phone-release.md](phone-release.md).
 
 ## The website
 

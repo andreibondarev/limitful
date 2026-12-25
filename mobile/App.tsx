@@ -5,9 +5,9 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  BackHandler,
   KeyboardAvoidingView,
   Modal,
-  Platform,
   Pressable,
   ScrollView,
   Switch,
@@ -23,8 +23,13 @@ import { Lifelog } from "./src/Lifelog";
 import type { Status } from "./src/engine";
 import type { Note } from "./src/queue";
 import { client, signIn, tidyAddress } from "./src/server";
-import { booted, recent, start, stop, subscribe, syncNow } from "./src/service";
-import { type Saved, load, save } from "./src/settings";
+import { booted, eraseEverything, recent, start, stop, subscribe, syncNow } from "./src/service";
+import { addDemo, removeDemo } from "./src/demo";
+import { About, YourRecordings } from "./src/Extras";
+import { Mishap } from "./src/Mishap";
+import { openQueue } from "./src/queue";
+import { type Saved, forget, load, save } from "./src/settings";
+import { supported as staysOpen } from "./modules/background-sync";
 import { computerLine, pendantLine } from "./src/words";
 
 export default function App() {
@@ -50,29 +55,47 @@ export default function App() {
     save(next).then(() => setSaved(next)).catch(() => Alert.alert("Could not save your settings."));
   }, []);
 
+  const fresh = { local: true, address: saved?.address ?? "", token: null, alerts: true, live: false,
+    speech: false, restore: true, background: true, demo: false };
+  const look = async () => {
+    await addDemo(await openQueue());
+    change({ ...fresh, freeWhen: "computer", demo: true });
+  };
+  const leave = async () => {
+    await removeDemo(await openQueue());
+    await forget();
+    setSaved(null);
+  };
+  const erase = async () => {
+    const was = saved;
+    await eraseEverything();
+    setSaved(null);
+    if (was?.token) client(was.address, was.token)("/api/logout", {}).catch(() => {});
+  };
+
   return (
     <SafeAreaProvider>
       <StatusBar style="light" />
       <SafeAreaView edges={["left", "right", "top"]} style={{ flex: 1, backgroundColor: forest }}>
+        <Mishap>
         {saved === undefined || (!ready && !fontError) ? (
           <View style={[ui.center, { flex: 1, gap: 24 }]}>
             <Brand width={160} />
             <ActivityIndicator color={gold} />
           </View>
         ) : saved?.local ? (
-          <Home saved={saved} change={change} colours={colours} />
+          <Home saved={saved} change={change} colours={colours} leave={leave} erase={erase} />
         ) : (
-          <Welcome colours={colours} begin={freeWhen => change({
-            local: true, address: saved?.address ?? "", token: null, freeWhen,
-            alerts: true, live: false, speech: false, restore: true,
-          })} />
+          <Welcome colours={colours} begin={freeWhen => change({ ...fresh, freeWhen })}
+            look={() => { look().catch(() => Alert.alert("Could not open the sample recordings.")); }} />
         )}
+        </Mishap>
       </SafeAreaView>
     </SafeAreaProvider>
   );
 }
 
-function Welcome({ colours: c, begin }: { colours: Colours; begin(choice: Saved["freeWhen"]): void }) {
+function Welcome({ colours: c, begin, look }: { colours: Colours; begin(choice: Saved["freeWhen"]): void; look(): void }) {
   return <ScrollView contentContainerStyle={{ flexGrow: 1 }}>
     <View style={{ paddingHorizontal: 24, paddingTop: 18, paddingBottom: 28, gap: 16, flexGrow: 1, justifyContent: "center" }}>
       <Brand width={145} />
@@ -87,6 +110,9 @@ function Welcome({ colours: c, begin }: { colours: Colours; begin(choice: Saved[
         <Text style={[ui.small, { color: c.ink }]}>Phone-only setup frees space on the pendant. Your phone may hold the only copy. Deleting the app can erase it.</Text>
         <Button label="Set up on this phone" icon="bluetooth" colours={c} onPress={() => begin("phone")} />
         <Button label="Keep audio on the pendant too" quiet colours={c} onPress={() => begin("computer")} />
+        <Pressable accessibilityRole="button" onPress={look} style={[ui.center, { minHeight: 44 }]}>
+          <Text style={[ui.label, { color: c.accent }]}>Look around with sample recordings</Text>
+        </Pressable>
       </View>
     </SafeAreaView>
   </ScrollView>;
@@ -121,7 +147,7 @@ function SignIn({ address: known, done, colours }: { address: string; done: (add
   };
 
   return (
-    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: colours.bg }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: colours.bg }} behavior="padding">
       <ScrollView contentContainerStyle={ui.screen} keyboardShouldPersistTaps="handled">
         <Text style={[ui.title, { color: colours.ink }]}>Computer backup</Text>
         <Text style={[ui.copy, { color: colours.muted }]}>
@@ -142,7 +168,9 @@ function SignIn({ address: known, done, colours }: { address: string; done: (add
   );
 }
 
-function Home({ saved, change, colours }: { saved: Saved; change: (next: Saved) => void; colours: Colours }) {
+function Home({ saved, change, colours, leave, erase }: {
+  saved: Saved; change: (next: Saved) => void; colours: Colours; leave(): Promise<void>; erase(): Promise<void>;
+}) {
   const [status, setStatus] = useState<Status | null>(null);
   const [open, setOpen] = useState(false);
   const [linking, setLinking] = useState(false);
@@ -161,6 +189,12 @@ function Home({ saved, change, colours }: { saved: Saved; change: (next: Saved) 
   useEffect(() => {
     if (open) recent(12).then(setNotes).catch(() => {});
   }, [open, status?.lastSyncMs]);
+
+  useEffect(() => {
+    if (!linking && !web) return;
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => { setLinking(false); setWeb(false); return true; });
+    return () => sub.remove();
+  }, [linking, web]);
 
   const signOut = () => {
     setWeb(false);
@@ -210,10 +244,15 @@ function Home({ saved, change, colours }: { saved: Saved; change: (next: Saved) 
           <Pressable style={{ flex: 1 }} onPress={() => setOpen(false)} accessibilityLabel="Close" />
           <SafeAreaView edges={["bottom"]} style={{ backgroundColor: colours.bg, maxHeight: "88%", borderTopLeftRadius: 28, borderTopRightRadius: 28 }}>
           <View style={[ui.between, { paddingHorizontal: 22, paddingTop: 20, paddingBottom: 12 }]}>
-            <Text style={[ui.title, { color: colours.ink }]}>Pendant</Text>
+            <Text style={[ui.title, { color: colours.ink }]}>Settings</Text>
             <IconButton icon="x" label="Close settings" color={colours.ink} fill={colours.wash} onPress={() => setOpen(false)} />
           </View>
           <ScrollView contentContainerStyle={[ui.screen, { paddingTop: 0, gap: 16 }]}>
+            {saved.demo ? <View style={{ padding: 20, backgroundColor: forest, borderRadius: 20, gap: 16 }}>
+              <Text style={[ui.copy, { color: paper }]}>These recordings are samples: a made-up conversation, read by synthetic voices.</Text>
+              <Button yellow label="Set up my pendant" icon="bluetooth" colours={colours}
+                onPress={() => { setOpen(false); leave().catch(() => Alert.alert("Could not remove the sample recordings.")); }} />
+            </View> : <>
             <View style={{ padding: 20, backgroundColor: forest, borderRadius: 20, gap: 16 }}>
             {status ? (
               <View style={{ gap: 4 }}>
@@ -276,6 +315,17 @@ function Home({ saved, change, colours }: { saved: Saved; change: (next: Saved) 
                 onValueChange={(on) => { change({ ...saved, live: on }); setTimeout(syncNow, 500); }}
                 trackColor={{ true: colours.accent }} />
             </View>
+            {staysOpen ? <View style={[ui.row, { borderTopColor: colours.line, borderTopWidth: 1, paddingTop: 16 }]}>
+              <View style={{ flex: 1, gap: 4 }}>
+                <Text style={[ui.label, { color: colours.ink }]} nativeID="background-label">Sync in the background</Text>
+                <Text style={[ui.small, { color: colours.muted }]}>
+                  Keeps the pendant connected while you use other apps. Android shows a notification while this is on.
+                </Text>
+              </View>
+              <Switch value={saved.background} accessibilityLabelledBy="background-label"
+                onValueChange={(on) => { change({ ...saved, background: on }); setTimeout(syncNow, 500); }}
+                trackColor={{ true: colours.accent }} />
+            </View> : null}
             {notes.length ? (
               <View style={[ui.row, { borderTopColor: colours.line, borderTopWidth: 1, paddingTop: 16 }]}>
                 <View style={{ flex: 1, gap: 4 }}>
@@ -288,6 +338,9 @@ function Home({ saved, change, colours }: { saved: Saved; change: (next: Saved) 
                 </View>
               </View>
             ) : null}
+            </>}
+            <YourRecordings colours={colours} erase={async () => { setOpen(false); await erase(); }} />
+            <About colours={colours} />
           </ScrollView>
         </SafeAreaView>
         </View>

@@ -3,11 +3,10 @@ import { useState } from "react";
 import { FlatList, Modal, Pressable, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { type Colours, forest, gold, green, IconButton, pale, paper, Signal, ui } from "./brand";
-import { displayDay, elapsed, midnight, week } from "./dates";
+import { clock, displayDay, elapsed, midnight, week } from "./dates";
 import type { Clip } from "./library";
 
 export type Day = { start: number; total: number; duration: number };
-export const clock = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 const count = (n: number) => n + (n === 1 ? " recording" : " recordings");
 const dayLabel = (ms: number) => new Date(ms).toLocaleDateString([], {
   day: "numeric", month: "long", year: new Date(ms).getFullYear() === new Date().getFullYear() ? undefined : "numeric",

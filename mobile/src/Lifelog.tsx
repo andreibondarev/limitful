@@ -1,19 +1,20 @@
 import Feather from "@expo/vector-icons/Feather";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { Brand, Button, forest, gold, IconButton, pale, paper, Signal, ui, type Colours, type IconName } from "./brand";
-import { Calendar, clock, Timeline, type Day } from "./Timeline";
-import { displayDay, midnight } from "./dates";
+import { Calendar, Timeline, type Day } from "./Timeline";
+import { clock, displayDay, midnight } from "./dates";
 import { Player } from "./Player";
 import { computerLine, pendantLine } from "./words";
 import { Paths } from "expo-file-system";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Alert, AppState, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { Alert, AppState, BackHandler, Keyboard, KeyboardAvoidingView, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { archive, type Reminder, type Snapshot } from "./archive";
 import type { Status } from "./engine";
 import type { Clip, Task } from "./library";
 import { install, installed, transcribe } from "./media";
 import { openQueue } from "./queue";
 import type { Saved } from "./settings";
+import { shareAudio, shareText } from "./share";
 
 const message = (e: unknown) => e instanceof Error ? e.message : String(e);
 const failed = (e: unknown) => Alert.alert("Limitful", message(e));
@@ -113,9 +114,23 @@ export function Lifelog({ colours: c, saved, change, status, settings, web }: Pr
     if (!saved.speech || running.current || !installed()) return;
     running.current = true;
     setSpeech("Transcribing on this phone…");
-    transcribe(() => enabled.current, redraw).then(() => setSpeech("")).catch(e => setSpeech(message(e)))
+    transcribe(() => enabled.current, redraw).then(skipped => setSpeech(skipped ?
+      skipped + (skipped === 1 ? " recording" : " recordings") + " could not be transcribed." : "")).catch(e => setSpeech(message(e)))
       .finally(() => { running.current = false; });
   }, [saved.speech, status?.lastSyncMs, pass, version]);
+
+  // Android's back button closes what is open before it leaves the app.
+  useEffect(() => {
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (editing) setEditing(false);
+      else if (selected || day) { select(undefined); setDay(""); }
+      else if (searching) { setSearching(false); setQuery(""); }
+      else if (tab !== "Lifelog") show("Lifelog");
+      else return false;
+      return true;
+    });
+    return () => sub.remove();
+  }, [editing, selected, day, searching, tab]);
 
   const current = chosen ?? midnight(dates[0]?.start ?? Date.now());
   const choose = (ms: number) => { setChosen(ms); setLimit(50); };
@@ -155,6 +170,11 @@ export function Lifelog({ colours: c, saved, change, status, settings, web }: Pr
         local!.library.erase(selected.id).then(() => { select(undefined); redraw(); }).catch(failed);
       } },
     ]);
+  const share = () => selected && Alert.alert("Share this recording", undefined, [
+    { text: "Audio", onPress: () => { shareAudio(selected).catch(failed); } },
+    ...(selected.transcript ? [{ text: "Transcript", onPress: () => { shareText(selected).catch(failed); } }] : []),
+    { text: "Cancel", style: "cancel" as const },
+  ]);
   const saveTitle = async () => {
     if (!selected || !local) return;
     await local.library.rename(selected.id, title);
@@ -185,14 +205,14 @@ export function Lifelog({ colours: c, saved, change, status, settings, web }: Pr
   const connected = status?.pendant === "idle" && !!status.lastSyncMs;
   const backup = linked && status ? computerLine(status) : null;
   const detail = !!selected || !!day;
-  const caption = status ? pendantLine(status, Date.now()) : "Starting";
+  const caption = saved.demo ? "Sample recordings" : status ? pendantLine(status, Date.now()) : "Starting";
   const device = <Pressable accessibilityRole="button" accessibilityLabel="Pendant" accessibilityHint={caption}
     onPress={settings} style={[ui.row, { minHeight: 44 }]}>
     <View style={[ui.row, {backgroundColor: "#253a30", borderRadius: 22, paddingHorizontal: 13, height: 36, gap: 7}]}>
       <Feather name={busy ? "refresh-cw" : "radio"} size={16} color={connected ? "#7ce3bb" : gold} />
       <Text style={{fontFamily: "Medium", fontSize: 14, color: paper}}>
         {busy ? status?.pendant === "looking" ? "Looking…" : status?.pendant === "connecting" ? "Connecting…" : "Syncing…" :
-          connected ? status?.battery != null ? status.battery + "%" : "Synced" : status ? "Offline" : "Pendant"}
+          saved.demo ? "Samples" : connected ? status?.battery != null ? status.battery + "%" : "Synced" : status ? "Offline" : "Pendant"}
       </Text>
       <Feather name="chevron-right" size={14} color={pale} />
     </View>
@@ -227,7 +247,7 @@ export function Lifelog({ colours: c, saved, change, status, settings, web }: Pr
       })}
     </View>
   </SafeAreaView>;
-  return <KeyboardAvoidingView style={{ flex: 1, backgroundColor: c.bg }} keyboardVerticalOffset={insets.top} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+  return <KeyboardAvoidingView style={{ flex: 1, backgroundColor: c.bg }} keyboardVerticalOffset={insets.top} behavior="padding">
     <View style={{ backgroundColor: forest }}>{top}</View>
     {!!backup && !detail && <Pressable onPress={settings} style={{padding: 10, backgroundColor: c.wash}}>
       <Text style={[...small, { textAlign: "center" }]}>{backup}</Text>
@@ -252,7 +272,10 @@ export function Lifelog({ colours: c, saved, change, status, settings, web }: Pr
       <View style={ui.screen}>
         <View style={ui.between}>
           <Text style={[ui.eyebrow, {color: c.accent}]}>Transcript</Text>
-          <IconButton icon="trash-2" color={c.muted} label="Delete recording from phone" size={18} onPress={erase} />
+          <View style={ui.row}>
+            <IconButton icon="share" color={c.muted} label="Share recording" size={18} onPress={share} />
+            <IconButton icon="trash-2" color={c.muted} label="Delete recording from phone" size={18} onPress={erase} />
+          </View>
         </View>
         <Text selectable style={[ui.voice, {color: c.ink, fontSize: 22, lineHeight: 32}]}>
           {selected.transcript === null ? speechOn ? "Waiting for transcription." : "Enable transcription to read this recording." : selected.transcript || "No speech detected."}

@@ -3,6 +3,7 @@ import { shiftDay } from "./dates";
 import { unpack } from "./audio";
 
 export type Clip = { id: number; start: number; duration: number; title: string; transcript: string | null };
+export type Month = { month: string; total: number; duration: number; bytes: number };
 export type Task = { id: number; text: string; done: number };
 type Page = { id: string; data: Uint8Array; idx: number; session: number; saved_ms: number };
 type Tail = Clip & { idx: number; session: number; uptime: number };
@@ -91,8 +92,31 @@ export function library(db: SQLiteDatabase) {
     transcribed(clip: Clip, text: string) {
       return db.runAsync("UPDATE clips SET transcript=? WHERE id=? AND duration=?", text, clip.id, clip.duration);
     },
-    next() {
-      return db.getFirstAsync<Clip>("SELECT * FROM clips WHERE transcript IS NULL ORDER BY start DESC LIMIT 1");
+    next(skip: number[] = []) {
+      return db.getFirstAsync<Clip>(`SELECT * FROM clips WHERE transcript IS NULL
+        AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY start DESC LIMIT 1`, JSON.stringify(skip));
+    },
+    /** Months with recordings, newest first, with the size of their audio. */
+    months() {
+      return db.getAllAsync<Month>(`SELECT strftime('%Y-%m', start / 1000, 'unixepoch', 'localtime') AS month,
+        count(*) AS total, sum(duration) AS duration, sum(coalesce((SELECT sum(length(data)) FROM parts
+          JOIN pages ON page=pages.id WHERE clip=clips.id), 0)) AS bytes
+        FROM clips GROUP BY month ORDER BY month DESC`);
+    },
+    inMonth(month: string) {
+      return db.getAllAsync<Clip>(`SELECT * FROM clips
+        WHERE strftime('%Y-%m', start / 1000, 'unixepoch', 'localtime') = ? ORDER BY start, id`, month);
+    },
+    /** Everything this phone keeps, gone. Nothing is remembered as deleted, so the pendant may offer its copies again. */
+    async eraseAll() {
+      await db.withExclusiveTransactionAsync(async tx => {
+        for (const table of ["pages", "parts", "clips", "tasks", "removed", "notes", "work", "archive", "cursors", "actions"]) {
+          await tx.runAsync(`DELETE FROM ${table}`);
+        }
+      });
+      // Without these the deleted recordings could still be read out of the file.
+      await db.execAsync("VACUUM");
+      await db.execAsync("PRAGMA wal_checkpoint(TRUNCATE)");
     },
     tasks: () => db.getAllAsync<Task>("SELECT * FROM tasks ORDER BY done, id DESC"),
     add: (text: string) => db.runAsync("INSERT INTO tasks(text) VALUES (?)", text.trim()),

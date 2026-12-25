@@ -15,6 +15,10 @@ export type Saved = {
   alerts: boolean;
   /** Sync as audio is heard, not only when the pendant comes back or its battery level moves. */
   live: boolean;
+  /** Android: keep running, with a notification, so syncing carries on off screen. */
+  background: boolean;
+  /** Looking around with sample recordings. Nothing syncs. */
+  demo: boolean;
 };
 
 const KEY = "limitful.settings";
@@ -35,6 +39,8 @@ export async function load(): Promise<Saved | null> {
       freeWhen: saved.freeWhen === "phone" ? "phone" : "computer",
       alerts: saved.alerts !== false,
       live: saved.live === true,
+      background: saved.background !== false,
+      demo: saved.demo === true,
     };
   } catch {
     return null;
