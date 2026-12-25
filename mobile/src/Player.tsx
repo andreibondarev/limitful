@@ -5,7 +5,7 @@ import Feather from "@expo/vector-icons/Feather";
 import type { Clip } from "./library";
 import { renderAudio } from "./media";
 import { forest, gold, IconButton, pale, paper, ui } from "./brand";
-import { elapsed } from "./dates";
+import { clock, elapsed } from "./dates";
 
 export function Player({ clip, autoplay }: { clip: Clip; autoplay: boolean }) {
   const player = useAudioPlayer();
@@ -17,10 +17,12 @@ export function Player({ clip, autoplay }: { clip: Clip; autoplay: boolean }) {
     let active = true;
     let file: Awaited<ReturnType<typeof renderAudio>> | undefined;
     (async () => {
-      await setAudioModeAsync({ playsInSilentMode: true });
+      await setAudioModeAsync({ playsInSilentMode: true, shouldPlayInBackground: true, interruptionMode: "doNotMix" });
       file = await renderAudio(clip.id, "play", setPeaks);
       if (active) {
         player.replace({ uri: file.uri });
+        player.setActiveForLockScreen(true, { title: clip.title || "Recording at " + clock(clip.start), artist: "Limitful" },
+          { showSeekForward: true, showSeekBackward: true });
         if (autoplay) player.play();
       } else if (file.exists) file.delete();
     })().catch(e => setError(String(e)));

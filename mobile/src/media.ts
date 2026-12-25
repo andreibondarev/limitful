@@ -11,6 +11,10 @@ const model = () => new File(Paths.document, "whisper-tiny.bin");
 const bytes = 77691713;
 export const installed = () => model().exists && model().size === bytes;
 
+export function uninstall() {
+  if (model().exists) model().delete();
+}
+
 export async function install() {
   const temp = new File(Paths.cache, "whisper.part");
   try {
@@ -29,29 +33,32 @@ export async function install() {
       throw new Error("The speech model download was incomplete. Try again.");
     }
     if (model().exists) model().delete();
-    temp.move(model());
+    await temp.move(model());
   } catch (error) {
     if (temp.exists) temp.delete();
     throw error;
   }
 }
 
-export async function renderAudio(id: number, purpose: "play" | "speech", peaks?: (values: number[]) => void) {
+export async function renderAudio(id: number, purpose: "play" | "speech" | "share", peaks?: (values: number[]) => void) {
   const pages = await (await openQueue()).library.audio(id);
   const pcm: Uint8Array[] = [];
+  let good = 0;
   // The decoder has one state. Never interleave two clips.
   opusStart();
   try {
     for (const { data } of pages) {
       for (const packet of unpack(data).packets) {
         const samples = opusDecode(packet.slice(), packet.length);
-        if (!samples.length) throw new Error("Part of this recording could not be decoded.");
-        pcm.push(samples);
+        // A damaged frame becomes silence, so the rest of the recording still plays and keeps its timing.
+        if (samples.length) good++;
+        pcm.push(samples.length ? samples : new Uint8Array(packet[0] & 8 ? 640 : 320));
       }
     }
   } finally {
     opusStop();
   }
+  if (!good) throw new Error("The audio in this recording could not be read.");
   peaks?.(envelope(pcm, 64));
   const file = new File(Paths.cache, purpose + "-" + id + ".wav");
   file.create({ overwrite: true });
@@ -59,25 +66,35 @@ export async function renderAudio(id: number, purpose: "play" | "speech", peaks?
   return file;
 }
 
-export async function transcribe(active: () => boolean, updated: () => void) {
+const skipped: number[] = [];
+
+/** Returns how many recordings had to be passed over. They are tried again when the app is next started. */
+export async function transcribe(active: () => boolean, updated: () => void): Promise<number> {
   const { library } = await openQueue();
-  let clip = await library.next();
-  if (!clip || !active()) return;
+  let clip = await library.next(skipped);
+  if (!clip || !active()) return skipped.length;
   const whisper = await initWhisper({ filePath: model().uri, useGpu: false, useCoreMLIos: false });
   try {
     while (clip && active() && AppState.currentState === "active") {
-      const file = await renderAudio(clip.id, "speech");
+      // One recording that cannot be read must not hold up every one behind it.
+      const file = await renderAudio(clip.id, "speech").catch(() => null);
+      if (!file) {
+        skipped.push(clip.id);
+        clip = await library.next(skipped);
+        continue;
+      }
       try {
         const result = await whisper.transcribe(file.uri, { language: "auto" }).promise;
-        if (result.isAborted) return;
+        if (result.isAborted) return skipped.length;
         await library.transcribed(clip, result.result.trim());
         updated();
       } finally {
         if (file.exists) file.delete();
       }
-      clip = await library.next();
+      clip = await library.next(skipped);
     }
   } finally {
     await whisper.release();
   }
+  return skipped.length;
 }
