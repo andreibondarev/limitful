@@ -67,6 +67,7 @@ jobs:
         with:
           name: android-pictures
           path: mobile/pictures
+          include-hidden-files: true # where maestro puts them
 
   iphone:
     runs-on: macos-latest
@@ -85,12 +86,12 @@ jobs:
       - run: npx expo prebuild --platform ios --no-install
       - run: xcodebuild -version && pod install
         working-directory: mobile/ios
-      - name: Build
+      - name: Build # signed for this machine only, without which there is no keychain to keep settings in
         run: |
           set -o pipefail
           xcodebuild -workspace ios/Limitful.xcworkspace -scheme Limitful -configuration Release \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build \
-            ARCHS=arm64 CODE_SIGNING_ALLOWED=NO | grep -E "error:|warning: .*limitful|BUILD|fatal" 
+            ARCHS=arm64 CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=YES | grep -E "error:|warning: .*limitful|BUILD|fatal" 
       - name: Walk through it
         env:
           MAESTRO_DRIVER_STARTUP_TIMEOUT: 600000 # the first start on these machines takes minutes
@@ -106,9 +107,14 @@ jobs:
           mkdir -p pictures && cd pictures
           xcrun simctl launch $phone ai.limitful.app && sleep 20
           xcrun simctl io $phone screenshot 00-launch.png
-          maestro --device $phone test --debug-output debug ../.maestro/samples.yaml
+          maestro --device $phone test --debug-output debug ../.maestro/samples.yaml || {
+            xcrun simctl io $phone screenshot failed.png
+            maestro --device $phone hierarchy | grep -oE '"(text|accessibilityText)" *: *"[^"]+"'
+            exit 1
+          }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: iphone-pictures
           path: mobile/pictures
+          include-hidden-files: true # where maestro puts them
