@@ -61,7 +61,13 @@ cd mobile && npm ci && npm run typecheck && npm test
   the diary of what it did.
 - `src/alerts.ts`: the notification booked ahead after every sync, shown only
   if no sync comes to move it on.
-- `App.tsx`: the sign-in screen, the Lifelog page in a web view, the status bar.
+- `App.tsx` and `src/Lifelog.tsx` handle setup, the native library, reminders,
+  Ask and the optional web client.
+- `src/library.ts` indexes clips in SQLite. `src/audio.ts` unpacks pendant
+  frames. `src/media.ts` decodes Opus, plays WAV and runs Whisper.
+- `src/archive.ts` caches desktop days, queues reminder changes and restores
+  historical audio through authenticated GET requests to `/api/pages` with
+  an `after` cursor. POST to the same path still uploads recordings.
 
 On the computer, the app uses `/api/login` with `"token": true`, an
 `Authorization: Bearer` header, `/api/adopt` (the token as a cookie for the web

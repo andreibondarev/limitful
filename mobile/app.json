@@ -23,6 +23,8 @@
     },
     "android": {
       "package": "ai.limitful.app",
+      "allowBackup": false,
+      "blockedPermissions": ["android.permission.RECORD_AUDIO"],
       "adaptiveIcon": {
         "backgroundColor": "#0b6b58",
         "foregroundImage": "./assets/android-icon-foreground.png"

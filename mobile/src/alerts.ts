@@ -50,7 +50,7 @@ export async function synced(nowMs: number, hoursFree: number | null): Promise<v
       identifier: FULL,
       content: {
         title: "The pendant is nearly full",
-        body: `It has room for about ${Math.max(0, Math.round(hoursFree))} more hours. It is emptied once your computer has its recordings.`,
+        body: `It has room for about ${Math.max(0, Math.round(hoursFree))} more hours. Open Limitful to check your sync and storage settings.`,
       },
       trigger: null,
     }).catch(() => {});

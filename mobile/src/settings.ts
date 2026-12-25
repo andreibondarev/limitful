@@ -5,6 +5,9 @@ import * as SecureStore from "expo-secure-store";
 import type { FreeWhen } from "./engine";
 
 export type Saved = {
+  local: boolean;
+  speech: boolean;
+  restore: boolean;
   address: string;
   token: string | null;
   freeWhen: FreeWhen;
@@ -24,6 +27,9 @@ export async function load(): Promise<Saved | null> {
     const saved = JSON.parse((await SecureStore.getItemAsync(KEY, LOCKED_TOO)) ?? "null");
     if (!saved || typeof saved.address !== "string") return null;
     return {
+      restore: saved.restore === true,
+      speech: saved.speech === true,
+      local: saved.local === true || !!saved.token,
       address: saved.address,
       token: typeof saved.token === "string" ? saved.token : null,
       freeWhen: saved.freeWhen === "phone" ? "phone" : "computer",
