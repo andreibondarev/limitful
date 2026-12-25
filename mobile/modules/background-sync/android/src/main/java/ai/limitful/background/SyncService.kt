@@ -85,11 +85,13 @@ class SyncService : Service() {
     host.start()
   }
 
-  private fun begin(context: ReactContext) = UiThreadUtil.runOnUiThread {
-    if (!stopped) {
-      react = context
-      task = HeadlessJsTaskContext.getInstance(context)
-        .startTask(HeadlessJsTaskConfig("LimitfulSync", Arguments.createMap(), 0, true))
+  private fun begin(context: ReactContext) {
+    UiThreadUtil.runOnUiThread {
+      if (!stopped) {
+        react = context
+        task = HeadlessJsTaskContext.getInstance(context)
+          .startTask(HeadlessJsTaskConfig("LimitfulSync", Arguments.createMap(), 0, true))
+      }
     }
   }
 
