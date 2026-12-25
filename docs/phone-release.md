@@ -48,7 +48,9 @@ git tag app-v1.0.0 && git push origin app-v1.0.0
 ```
 
 That builds a draft release with an APK to install directly, an AAB for Google
-Play and their checksums. Try the APK, then publish the draft. The builds on
+Play and their checksums. Try the APK, then publish the draft, so anyone can
+install it from the Releases page. After the first one, link it under "Install
+on a phone" in the README. The builds on
 pull requests are signed with a public debug key: they are for testing, and
 have to be uninstalled before a release will install.
 
@@ -72,7 +74,10 @@ open ios/Limitful.xcworkspace
 ```
 
 Choose your team under Signing & Capabilities, then Product, Archive, and
-Distribute App to TestFlight. In App Store Connect:
+Distribute App to TestFlight. For people outside your team, add an external
+testing group with a public link: Apple reviews the first build, then anyone
+with the link can install it without Xcode. Put the link in the README too.
+In App Store Connect:
 
 - App Privacy: Data Not Collected.
 - Review notes: "No account or hardware is needed. On the first screen, tap
