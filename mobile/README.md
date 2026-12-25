@@ -28,6 +28,12 @@ app then has to be reinstalled every seven days, and a paid developer account
 removes that limit). A release build that runs without the computer nearby:
 `npx expo run:ios --device --configuration Release`.
 
+Apple ties an app's identifier to one developer team. If Xcode says
+`ai.limitful.app` is not available, change `ios.bundleIdentifier` in `app.json`
+to one of your own, such as `com.yourname.limitful`, run
+`npx expo prebuild --platform ios --clean`, and build again. Keep the same one
+from then on: with a different one your phone installs a second, empty app.
+
 ## Checking changes
 
 ```sh
