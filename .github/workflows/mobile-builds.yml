@@ -92,6 +92,8 @@ jobs:
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build \
             ARCHS=arm64 CODE_SIGNING_ALLOWED=NO | grep -E "error:|warning: .*limitful|BUILD|fatal" 
       - name: Walk through it
+        env:
+          MAESTRO_DRIVER_STARTUP_TIMEOUT: 600000 # the first start on these machines takes minutes
         run: |
           curl -fsSL https://get.maestro.mobile.dev | bash
           export PATH="$HOME/.maestro/bin:$PATH"
@@ -102,6 +104,8 @@ jobs:
           xcrun simctl boot $phone && xcrun simctl bootstatus $phone
           xcrun simctl install $phone build/Build/Products/Release-iphonesimulator/Limitful.app
           mkdir -p pictures && cd pictures
+          xcrun simctl launch $phone ai.limitful.app && sleep 20
+          xcrun simctl io $phone screenshot 00-launch.png
           maestro --device $phone test --debug-output debug ../.maestro/samples.yaml
       - uses: actions/upload-artifact@v4
         if: always()
