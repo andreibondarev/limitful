@@ -21,10 +21,19 @@ Each artboard has the name in its fragment's outer `layer-name`, such as
 "04 Lifelog". New phone screens take the next number, and numbers are not
 reused.
 
-**Rows:** five phone screens to a row for 01 to 15, with about 80 between
-them. The fourth phone row holds 16, 17 and then 18 to 22. 23 to 28 go in a
-fifth row, in number order. The web screens have their own rows below the
-first phone ones, so read the layout before you place anything.
+**Rows**, top to bottom. Phone screens start every 470 across, from x -195.
+
+| y | Artboards |
+|---|---|
+| -422 | 01 to 05 |
+| 502 | 06 to 10 |
+| 1426 | 11 to 15. 14 is taller and ends at 2546 |
+| 2350 | 16 and 17, a gap under 14, then 18 to 22 from x 2155 |
+| 3354 | W1, W2, W3 |
+| 4294 | W5, W4, W6, W7, in that order |
+| 5314 | 23 to 28 |
+
+More phone screens go on after 28, and then in new rows below it.
 
 **Shared parts:** the tab bar is on 04, 09, 10, 15, 17 and 23 to 26. The
 pendant dock is on those and, in every state, on 14. A change to either
@@ -42,8 +51,7 @@ and its people and conversations are made up.
 
 ## Synced
 
-- Phone screens: `68fa8cb`. Waiting to go in: 04, 09, 10, 12, 15, 17 and 18
-  redrawn, and 23 to 28 new, for the Ask tab and the theme setting.
+- Phone screens: `b6d7a2f`, on January 1, 2027. Nothing is waiting to go in.
 - Web screens: `10dd83e`
 
 **In the app but not drawn yet:** setup has three steps now, with new words on
