@@ -184,6 +184,17 @@ def test_a_conversation_can_be_renamed(site, tmp_path):
     assert json.loads(site("/api/conversations/2026-11-13")[2])[0]["title"] == "Groceries, then Joseph"
 
 
+def test_a_conversation_can_be_marked_as_a_podcast(site):
+    (talk,) = json.loads(site("/api/conversations/2026-11-13")[2])
+    assert talk["kind"] == "talk"
+    status, _h, body = site(f"/api/conversations/{talk['id']}", JSON, b'{"kind": "podcast"}')
+    assert status == 200 and json.loads(body)["kind"] == "podcast"
+    (after,) = json.loads(site("/api/conversations/2026-11-13")[2])
+    assert (after["kind"], after["kind_by"], after["title"]) == ("podcast", "you", talk["title"])
+    assert site(f"/api/conversations/{talk['id']}", JSON, b'{"kind": "music"}')[0] == 400
+    assert site(f"/api/conversations/{talk['id']}", JSON, b'{"kind": 3}')[0] == 400
+
+
 def test_conversations_and_reminders(site):
     (talk,) = json.loads(site("/api/conversations/2026-11-13")[2])
     assert (talk["title"], talk["summary"], talk["start"]) == ("Shopping and a call", ["Oat milk is needed."], T0)
@@ -827,3 +838,17 @@ def test_one_step_of_a_round_failing_does_not_stop_the_next(tmp_path, monkeypatc
         assert not store.pending_transcription()
     finally:
         store.close()
+def test_podcast_lines_can_be_marked_and_are_left_out_of_search(site):
+    lines = json.loads(site("/api/day/2026-11-13")[2])
+    assert len(json.loads(site("/api/search?q=JOSEPH")[2])) == 2
+    joseph = [u["id"] for u in lines if "joseph" in u["text"].lower()]
+    status, _h, body = site("/api/podcast", JSON, json.dumps({"first": joseph[0], "last": joseph[0], "podcast": True}).encode())
+    assert (status, json.loads(body)) == (200, {"changed": 1})
+    assert len(json.loads(site("/api/search?q=JOSEPH")[2])) == 1  # the podcast line is not found
+    assert len(json.loads(site("/api/search?q=JOSEPH&by=Podcast")[2])) == 1  # unless asked for
+    (talk,) = json.loads(site("/api/conversations/2026-11-13")[2])
+    assert talk["podcast_lines"] == 1
+    assert site("/api/podcast", JSON, b'{"first": 1, "last": 2}')[0] == 400
+    assert site("/api/podcast", JSON, b'{"first": 1, "last": 999999, "podcast": true}')[0] == 400
+    assert site("/api/podcast", dict(JSON, Host="evil.example"), b'{"first": 1, "last": 1, "podcast": true}')[0] == 403
+    assert site("/api/resummarize", JSON, b'{"conversation": "x"}')[0] == 400

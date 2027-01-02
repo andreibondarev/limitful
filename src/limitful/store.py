@@ -10,6 +10,7 @@ pendant restarts its page and session counters from zero when it is reset
 
 from __future__ import annotations
 
+import bisect
 import hashlib
 import json
 import sqlite3
@@ -22,6 +23,7 @@ from typing import TYPE_CHECKING, Callable
 if TYPE_CHECKING:
     import numpy as np
 
+from . import podcast
 from .digest import DigestDeclined, Summarizer
 from .events import Event
 from .events import best as best_event
@@ -171,6 +173,12 @@ _MIGRATIONS = [
     # A conversation's notes, once written: JSON [{"text", "line": utterance id or null}].
     ("conversations", "notes", "TEXT"),
     ("events", "source", "TEXT"),  # which calendar it came from: link or google
+    # talk, podcast or mixed (some of each); NULL until labelled. kind_by says who
+    # labelled it: the summariser ("ai") or the person ("you").
+    ("conversations", "kind", "TEXT"),
+    ("conversations", "kind_by", "TEXT"),
+    # 1 when the person said a suggested podcast stretch holding this line was not one.
+    ("utterances", "not_podcast", "INTEGER"),
 ]
 
 # A hosted service's speaker numbers only hold within one request, so recordings
@@ -712,8 +720,10 @@ class Store:
         """
         import numpy as np
 
+        # Podcast lines are many voices under one label: never a voice to match against.
         rows = self.db.execute(
-            "SELECT speaker_id, embedding FROM utterances WHERE embedding IS NOT NULL").fetchall()
+            "SELECT u.speaker_id, u.embedding FROM utterances u LEFT JOIN speakers p ON p.id = u.speaker_id "
+            f"WHERE u.embedding IS NOT NULL AND {podcast.NOT_PODCAST_SQL}").fetchall()
         if len(rows) < MIN_FINGERPRINTS:
             return None
         total = None
@@ -915,7 +925,8 @@ class Store:
         out = []
         for sid, name, start, end in self.db.execute(
                 "SELECT s.id, s.name, u.start_ms, u.end_ms FROM utterances u JOIN speakers s ON s.id = u.speaker_id "
-                "WHERE s.name NOT GLOB 'Speaker [0-9]*' " + only + "ORDER BY u.start_ms", who):
+                "WHERE s.name NOT GLOB 'Speaker [0-9]*' AND s.name NOT LIKE 'podcast' " + only +
+                "ORDER BY u.start_ms", who):
             at = bisect_right(starts, start) - 1
             talk = talks[at][2] if at >= 0 and start <= talks[at][1] else None
             out.append((sid, name, start, end, talk))
@@ -1101,13 +1112,20 @@ class Store:
 
     def conversation_text(self, start_ms: int, end_ms: int) -> tuple[str, int, list[int]]:
         """The transcript handed to the summariser, how many words were said, and
-        the id of each numbered line."""
+        the id of each numbered line.
+
+        Lines labelled Podcast are left out, so a summary is about what the people
+        there said, unless that leaves too little: then it is a podcast, and the
+        summary says what it was about."""
         rows = self.db.execute(
             "SELECT u.id, u.start_ms, u.text, COALESCE(s.name, 'Speaker ' || NULLIF(u.source_speaker, '')) "
             "FROM utterances u LEFT JOIN speakers s ON s.id = u.speaker_id "
             "WHERE u.start_ms >= ? AND u.start_ms <= ? ORDER BY u.start_ms, u.id",
             (start_ms, end_ms),
         ).fetchall()
+        people = [row for row in rows if not podcast.is_podcast_name(row[3])]
+        if len(people) < len(rows) and sum(len(row[2].split()) for row in people) >= MIN_DIGEST_WORDS:
+            rows = people
         transcript = "\n".join(
             f"{n}. [{datetime.fromtimestamp(ts / 1000).strftime('%H:%M')}] {name or 'Unknown'}: {text}"
             for n, (_id, ts, text, name) in enumerate(rows, 1)
@@ -1200,20 +1218,7 @@ class Store:
                 except DigestDeclined:
                     self.db.execute("UPDATE conversations SET status = 'skipped' WHERE id = ?", (cid,))
                 else:
-                    self.db.execute(
-                        "UPDATE conversations SET status = 'done', title = ?, summary = ?, engine = ? "
-                        "WHERE id = ?",
-                        (result["title"], json.dumps(result["summary"]), summarizer.name, cid))
-                    for reminder in result["reminders"]:
-                        # The model cites a line number; fall back to matching the wording.
-                        if isinstance(reminder, str):
-                            reminder = {"text": reminder, "line": None}
-                        cited = reminder.get("line")
-                        line_id = line_ids[cited - 1] if cited and 1 <= cited <= len(line_ids) else None
-                        self.db.execute(
-                            "INSERT INTO reminders (conversation_id, text, created_ms, utterance_id) "
-                            "VALUES (?, ?, ?, ?)", (cid, reminder["text"], start_ms, line_id))
-                    self.link_reminders_to_lines()
+                    self._save_digest(cid, start_ms, result, line_ids, summarizer.name)
                     done += 1
             self.db.commit()
             self._rewrite_days("start_ms >= ? AND start_ms <= ?", (start_ms, end_ms))
@@ -1222,6 +1227,106 @@ class Store:
         if hasattr(summarizer, "recap"):
             self.recap_pending(summarizer)  # days that have just been completed
         return done
+
+    def _save_digest(self, cid: int, start_ms: int, result: dict, line_ids: list[int], engine: str) -> None:
+        """Store a summariser's title, summary, kind and reminders for a conversation.
+        A kind the person gave is kept."""
+        self.db.execute(
+            "UPDATE conversations SET status = 'done', title = ?, summary = ?, engine = ?, "
+            "kind = CASE WHEN kind_by = 'you' THEN kind ELSE ? END, "
+            "kind_by = CASE WHEN kind_by = 'you' THEN kind_by ELSE ? END WHERE id = ?",
+            (result["title"], json.dumps(result["summary"]), engine,
+             result.get("kind"), "ai" if result.get("kind") else None, cid))
+        for reminder in result["reminders"]:
+            # The model cites a line number; fall back to matching the wording.
+            if isinstance(reminder, str):
+                reminder = {"text": reminder, "line": None}
+            cited = reminder.get("line")
+            line_id = line_ids[cited - 1] if cited and 1 <= cited <= len(line_ids) else None
+            self.db.execute(
+                "INSERT INTO reminders (conversation_id, text, created_ms, utterance_id) "
+                "VALUES (?, ?, ?, ?)", (cid, reminder["text"], start_ms, line_id))
+        self.link_reminders_to_lines()
+
+    def resummarize(self, conversation_id: int, summarizer: Summarizer) -> dict:
+        """Write one conversation's title, summary and reminders again, e.g. after
+        lines in it were labelled Podcast. Reminders already kept or done stay;
+        suggested ones are replaced. Its notes are dropped, to be written again."""
+        found = self.db.execute(
+            "SELECT start_ms, end_ms FROM conversations WHERE id = ? AND status = 'done'",
+            (conversation_id,)).fetchone()
+        if found is None:
+            raise ValueError("no such conversation")
+        start_ms, end_ms = found
+        text, _words, line_ids = self.conversation_text(start_ms, end_ms)
+        result = summarizer.summarize(text)  # DigestError / DigestDeclined go to the caller
+        self.db.execute("DELETE FROM reminders WHERE conversation_id = ? AND status = 'suggested'",
+                        (conversation_id,))
+        self.db.execute("UPDATE conversations SET notes = NULL WHERE id = ?", (conversation_id,))
+        self._save_digest(conversation_id, start_ms, result, line_ids, summarizer.name)
+        self.db.commit()
+        self._rewrite_days("start_ms >= ? AND start_ms <= ?", (start_ms, end_ms))
+        return {"title": result["title"], "summary": result["summary"]}
+
+    # --- podcast lines -------------------------------------------------------------------
+
+    def _podcast_speaker(self) -> int:
+        found = self.db.execute("SELECT id FROM speakers WHERE name = ? COLLATE NOCASE",
+                                (podcast.SPEAKER,)).fetchone()
+        return found[0] if found else self._new_speaker(podcast.SPEAKER)
+
+    def mark_podcast(self, first_id: int, last_id: int, is_podcast: bool = True) -> int:
+        """Label every line from `first_id` to `last_id` (inclusive, in time order) as
+        Podcast, or, with is_podcast False, say they are not: lines labelled Podcast
+        go back to unlabelled and the stretch is not suggested again. Returns how many
+        lines changed."""
+        ends = self.db.execute(
+            "SELECT start_ms, id FROM utterances WHERE id IN (?, ?)", (first_id, last_id)).fetchall()
+        if len(ends) != (1 if first_id == last_id else 2):
+            raise ValueError("no such line")
+        (lo, lo_id), (hi, hi_id) = sorted(ends)[0], sorted(ends)[-1]
+        if hi - lo > SESSION_MAX_MS:
+            raise ValueError("that stretch is too long; mark at most three hours at a time")
+        where = "(start_ms > ? OR (start_ms = ? AND id >= ?)) AND (start_ms < ? OR (start_ms = ? AND id <= ?))"
+        params = (lo, lo, lo_id, hi, hi, hi_id)
+        if is_podcast:
+            target = self._podcast_speaker()
+            changed = self.db.execute(
+                f"UPDATE utterances SET speaker_id = ?, not_podcast = NULL WHERE {where}",
+                (target, *params)).rowcount
+        else:
+            pod = f"speaker_id IN (SELECT id FROM speakers WHERE name LIKE '{podcast.SPEAKER}')"
+            changed = self.db.execute(
+                f"UPDATE utterances SET speaker_id = NULL WHERE {where} AND {pod}",
+                params).rowcount
+            self.db.execute(f"UPDATE utterances SET not_podcast = 1 WHERE {where}", params)
+            self._drop_unused_speakers()
+        self.db.commit()
+        self._rewrite_days(where, params)
+        return changed
+
+    def _drop_unused_speakers(self, keep: int | None = None) -> None:
+        """Delete speakers with no lines (other than `keep`)."""
+        self.db.execute(
+            "DELETE FROM speakers WHERE id != ? "
+            "AND id NOT IN (SELECT speaker_id FROM utterances WHERE speaker_id IS NOT NULL)",
+            (-1 if keep is None else keep,))
+
+    def _wearers(self) -> set[int]:
+        """Speakers known to be the wearer. None yet: nothing here can tell."""
+        return set()
+
+    def _conversation_lines(self, start_ms: int, end_ms: int, wearers: set[int]) -> list[dict]:
+        return [
+            {"id": uid, "start": start, "end": end, "text": text,
+             "podcast": podcast.is_podcast_name(name), "refused": bool(refused),
+             "wearer": sid in wearers,
+             "named": bool(name) and sid not in wearers
+             and not podcast.is_podcast_name(name) and not name.startswith("Speaker ")}
+            for uid, start, end, text, sid, name, refused in self.db.execute(
+                "SELECT u.id, u.start_ms, u.end_ms, u.text, u.speaker_id, p.name, u.not_podcast "
+                "FROM utterances u LEFT JOIN speakers p ON p.id = u.speaker_id "
+                "WHERE u.start_ms >= ? AND u.start_ms <= ? ORDER BY u.start_ms, u.id", (start_ms, end_ms))]
 
     # --- the day's recap ---------------------------------------------------------------
 
@@ -1347,25 +1452,35 @@ class Store:
 
     def conversations(self, lo_ms: int, hi_ms: int) -> list[dict]:
         rows = self.db.execute(
-            "SELECT id, start_ms, end_ms, title, summary, notes FROM conversations "
+            "SELECT id, start_ms, end_ms, title, summary, notes, kind, kind_by FROM conversations "
             "WHERE status = 'done' AND start_ms >= ? AND start_ms < ? ORDER BY start_ms",
             (lo_ms, hi_ms),
         ).fetchall()
         events = self.events_between(rows[0][1], max(row[2] for row in rows)) if rows else []
+        wearers = self._wearers()
         out = []
-        for cid, start_ms, end_ms, title, summary, notes in rows:
-            (line_count,) = self.db.execute(
-                "SELECT COUNT(*) FROM utterances WHERE start_ms >= ? AND start_ms <= ?",
-                (start_ms, end_ms)).fetchone()
+        for cid, start_ms, end_ms, title, summary, notes, kind, kind_by in rows:
+            said = self._conversation_lines(start_ms, end_ms, wearers)
             event = best_event(start_ms, end_ms, events)
+            points = json.loads(summary or "[]")
+            on_air = sum(line["podcast"] for line in said)
+            by_lines = podcast.kind_from_lines(on_air, len(said))
+            if kind_by != "you" and by_lines:  # lines the person labelled say more than any guess
+                kind, kind_by = by_lines, "lines"
+            elif kind is None:  # not labelled: guess from what was said, without saving
+                kind, kind_by = podcast.guess(title, points, [line["text"] for line in said]), "guess"
             out.append({
                 # The calendar event this conversation most overlaps, if a calendar is connected.
                 "event": event and {"title": event.title, "start": event.start_ms, "end": event.end_ms,
                                     "location": event.location, "people": list(event.people)},
                 "id": cid, "start": start_ms, "end": end_ms, "title": title,
-                "summary": json.loads(summary or "[]"),
+                "summary": points,
+                "kind": kind, "kind_by": kind_by,
+                "podcast_lines": on_air,
+                # Not asked about once the person has said the whole conversation is talk.
+                "suggest": [] if (kind, kind_by) == ("talk", "you") else podcast.suggest(said, bool(wearers)),
                 "notes": json.loads(notes) if notes is not None else None,  # None: not written yet
-                "lines": line_count,
+                "lines": len(said),
                 "sections": [
                     {"start": at, "level": level, "title": heading}
                     for at, level, heading in self.db.execute(
@@ -1379,6 +1494,42 @@ class Store:
                         "WHERE conversation_id = ? ORDER BY id", (cid,))
                 ],
             })
+        return out
+
+    def set_conversation_kind(self, conversation_id: int, kind: str) -> str:
+        """Label a conversation talk, podcast or mixed, as the person says. Kept from then on."""
+        if kind not in podcast.KINDS:
+            raise ValueError(f"a conversation is one of {', '.join(podcast.KINDS)}")
+        found = self.db.execute(
+            "UPDATE conversations SET kind = ?, kind_by = 'you' WHERE id = ? AND status = 'done'",
+            (kind, conversation_id)).rowcount
+        if not found:
+            raise ValueError("no such conversation")
+        self.db.commit()
+        return kind
+
+    def kinds(self) -> dict[str, dict]:
+        """For every summarised conversation: how many are of each kind and how many
+        minutes they hold, with who labelled them (ai, you, or guess for unlabelled)."""
+        convs = self.db.execute(
+            "SELECT id, start_ms, end_ms, title, summary, kind, kind_by FROM conversations "
+            "WHERE status = 'done' ORDER BY start_ms").fetchall()
+        said: dict[int, list[str]] = {}
+        unlabelled = [c for c in convs if c[5] is None]
+        if unlabelled:
+            starts = [c[1] for c in unlabelled]
+            for start, text in self.db.execute("SELECT start_ms, text FROM utterances ORDER BY start_ms"):
+                i = bisect.bisect_right(starts, start) - 1
+                if i >= 0 and start <= unlabelled[i][2]:
+                    said.setdefault(unlabelled[i][0], []).append(text)
+        out: dict[str, dict] = {k: {"conversations": 0, "minutes": 0, "by": {}} for k in podcast.KINDS}
+        for cid, start_ms, end_ms, title, summary, kind, kind_by in convs:
+            if kind is None:
+                kind, kind_by = podcast.guess(title, json.loads(summary or "[]"), said.get(cid, [])), "guess"
+            row = out[kind]
+            row["conversations"] += 1
+            row["minutes"] += round((end_ms - start_ms) / 60000)
+            row["by"][kind_by] = row["by"].get(kind_by, 0) + 1
         return out
 
     def reminders(self, include_done: bool = False) -> list[dict]:
