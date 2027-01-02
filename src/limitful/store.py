@@ -14,6 +14,7 @@ import hashlib
 import json
 import sqlite3
 import time
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -28,7 +29,7 @@ from .events import best as best_event
 from .events import describe as describe_event
 from .events import hints as event_hints
 from .ogg import packet_samples, write_ogg_opus
-from .protocol import MIN_VALID_TIMESTAMP_MS, FlashPage, extract_opus_frames
+from .protocol import MIN_VALID_TIMESTAMP_MS, FlashPage, Mark, extract_marks, extract_opus_frames
 from .speakers import MATCH_THRESHOLD, MIN_FINGERPRINTS, MIN_SPEAKER_MS, SAMPLE_RATE, Embedder
 from .transcribe import Transcriber
 
@@ -119,7 +120,7 @@ CREATE TABLE IF NOT EXISTS day_recaps (
     headline  TEXT NOT NULL,
     points    TEXT NOT NULL,               -- JSON list
     engine    TEXT NOT NULL,
-    signature TEXT NOT NULL,               -- of the conversations it was written from
+    signature TEXT NOT NULL,               -- of the conversations and stars it was written from
     made_ms   INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS added (
@@ -144,6 +145,15 @@ CREATE TABLE IF NOT EXISTS events (
     people   TEXT    NOT NULL           -- JSON list of the names invited
 );
 CREATE INDEX IF NOT EXISTS events_start ON events (start_ms);
+CREATE TABLE IF NOT EXISTS stars (
+    id         INTEGER PRIMARY KEY,   -- moments marked with the pendant's button
+    ts_ms      INTEGER NOT NULL UNIQUE,
+    page_hash  BLOB    NOT NULL,      -- pages.hash of the page it came in
+    count      INTEGER NOT NULL,      -- the pendant's counter (a guess, see protocol.py)
+    kind       INTEGER NOT NULL,      -- likewise
+    raw        TEXT    NOT NULL,      -- JSON: every field of the mark, as received
+    created_ms INTEGER NOT NULL
+);
 """
 
 # A silence this long ends a conversation.
@@ -156,6 +166,7 @@ REMINDER_STATUSES = ("suggested", "accepted", "done", "dismissed")
 
 # Columns added after the first release; applied to existing databases on open.
 _MIGRATIONS = [
+    ("day_recaps", "starred", "TEXT"),         # JSON list of the starred moments; NULL if there were none
     ("utterances", "embedding", "BLOB"),       # voice fingerprint, float32
     ("utterances", "speaker_id", "INTEGER"),
     ("utterances", "source", "TEXT"),          # imported conversation this line came from
@@ -307,6 +318,138 @@ def _resolve_times(rows: list[tuple]) -> list[int]:
     return times
 
 
+# The window of speech that goes with a star: this long before and after it, then on
+# while the talking carries on, but never past STAR_LIMIT_MS.
+STAR_BEFORE_MS = 5_000
+# The kinds of mark shown as stars: a press, and one not yet identified (see protocol.py).
+STAR_KINDS = (1, 2)
+STAR_AFTER_MS = 20_000
+STAR_LIMIT_MS = 60_000
+STAR_GAP_MS = 6_000
+# A line starting this close to the star is the one it was pressed on.
+STAR_SAME_MOMENT_MS = 1_000
+# Lines are looked up by when they start; none is taken to run longer than this.
+_LONGEST_LINE_MS = 120_000
+
+
+def stars_between(db: sqlite3.Connection, start_ms: int, end_ms: int, limit: int | None = None) -> list[dict]:
+    """Stars from start_ms up to (not including) end_ms, oldest first; with `limit`, the newest
+    that many. None in a Lifelog from before stars (opened read-only, it has no table)."""
+    try:
+        rows = db.execute(
+            "SELECT id, ts_ms, count, kind, raw FROM stars WHERE ts_ms >= ? AND ts_ms < ? "
+            "ORDER BY ts_ms DESC LIMIT ?", (start_ms, end_ms, -1 if limit is None else limit)).fetchall()
+    except sqlite3.OperationalError as err:
+        if "no such table" not in str(err):
+            raise
+        return []
+    return [{"id": sid, "ts": ts, "count": count, "kind": kind, "raw": json.loads(raw)}
+            for sid, ts, count, kind, raw in reversed(rows)]
+
+
+def star_context(db: sqlite3.Connection, ts_ms: int, before_ms: int = STAR_BEFORE_MS,
+                 after_ms: int = STAR_AFTER_MS, extend_ms: int = STAR_LIMIT_MS) -> dict:
+    """What was being said around a star. Worked out when asked, never stored: the words may
+    arrive long after the star, and transcribing again replaces the lines.
+
+    "lines" are the utterances from before_ms before to after_ms after, and on past that while
+    speech continues with gaps under STAR_GAP_MS, no line starting more than extend_ms after.
+    "line" is the id of the line the star belongs on: the one at or just after it, else the last
+    one before it, or None when there are no lines.
+    "conversation" is its id, or None. All empty when there are no lines yet.
+    """
+    rows = db.execute(
+        "SELECT id, start_ms, end_ms, text FROM utterances "
+        "WHERE start_ms >= ? AND start_ms <= ? AND end_ms >= ? ORDER BY start_ms, id",
+        (ts_ms - before_ms - _LONGEST_LINE_MS, ts_ms + extend_ms, ts_ms - before_ms)).fetchall()
+    lines: list[dict] = []
+    reach = None
+    for uid, start_ms, end_ms, text in rows:
+        if start_ms > ts_ms + after_ms and (reach is None or start_ms - reach >= STAR_GAP_MS):
+            break
+        lines.append({"id": uid, "start": start_ms, "end": end_ms, "text": text})
+        reach = end_ms if reach is None else max(reach, end_ms)
+
+    near = [u for u in lines if abs(u["start"] - ts_ms) <= STAR_SAME_MOMENT_MS]
+    containing = [u for u in lines if u["start"] <= ts_ms < u["end"]]
+    later = [u for u in lines if u["start"] >= ts_ms]
+    if near:
+        anchor = min(near, key=lambda u: abs(u["start"] - ts_ms))
+    else:
+        anchor = containing[-1] if containing else later[0] if later else lines[-1] if lines else None
+
+    # The anchor line's conversation first: a star can fall just before a conversation starts.
+    conversation = None
+    for at in ([anchor["start"]] if anchor else []) + [ts_ms] + [u["start"] for u in lines]:
+        found = db.execute(
+            "SELECT id FROM conversations WHERE start_ms <= ? AND end_ms >= ? ORDER BY start_ms DESC LIMIT 1",
+            (at, at)).fetchone()
+        if found:
+            conversation = found[0]
+            break
+    return {"conversation": conversation, "line": anchor["id"] if anchor else None,
+            "at": anchor["start"] if anchor else ts_ms, "lines": lines}
+
+
+def starred(db: sqlite3.Connection, start_ms: int, end_ms: int, limit: int | None = None) -> list[dict]:
+    """The stars in a range, newest first, each with its context and its conversation's title."""
+    out = []
+    for star in reversed(stars_between(db, start_ms, end_ms, limit)):
+        context = star_context(db, star["ts"])
+        title = None
+        if context["conversation"] is not None:
+            (title,) = db.execute("SELECT title FROM conversations WHERE id = ?",
+                                  (context["conversation"],)).fetchone()
+        out.append({**star, **context, "title": title})
+    return out
+
+
+# How much of a starred moment's words stand in for a gist the model did not write.
+_STAR_GIST_CHARS = 600
+
+
+def reconcile_stars(written: list[dict], stars: list[dict]) -> list[dict]:
+    """One recap entry for each star, in time order, whatever the model answered.
+
+    An entry of the model's is kept when it names a star nobody has claimed yet, by
+    its time and, to tell two in one second apart, its line. Entries for stars that
+    do not exist are dropped, and a star with no entry gets its own words instead.
+    The time and line always come from the store, never from the model.
+    """
+    claimed: dict[int, dict] = {}
+    for entry in written:
+        free = [i for i, star in enumerate(stars) if i not in claimed
+                and entry["time"] in (star["label"], star["time"])]
+        if free:
+            best = max(free, key=lambda i: (entry["time"] == stars[i]["label"],
+                                            entry["line_id"] == stars[i]["line_id"]))
+            claimed[best] = entry
+    out = []
+    for i, star in enumerate(stars):
+        if i in claimed:
+            gist, kind = claimed[i]["gist"], claimed[i]["kind"]
+        elif star["words"]:
+            gist, kind = star["words"], "important"  # a star says it mattered
+            if len(gist) > _STAR_GIST_CHARS:  # too long: start where the button was pressed
+                gist = star["pressed"]
+            if len(gist) > _STAR_GIST_CHARS:
+                gist = gist[:_STAR_GIST_CHARS].rstrip() + "…"
+        else:
+            gist, kind = "No words were transcribed around this star.", "other"
+        out.append({"time": star["time"], "line_id": star["line_id"], "gist": gist, "kind": kind})
+    return out
+
+
+def starred_conversations(db: sqlite3.Connection, start_ms: int, end_ms: int) -> dict[int, list[int]]:
+    """{conversation id: when its stars were} for stars in or just around a range. A star
+    belongs to the conversation of the line it is on, which can start a little after it."""
+    out: dict[int, list[int]] = {}
+    for star in starred(db, start_ms - STAR_LIMIT_MS, end_ms + STAR_LIMIT_MS):
+        if star["conversation"] is not None:
+            out.setdefault(star["conversation"], []).insert(0, star["ts"])
+    return out
+
+
 class Store:
     def __init__(self, data_dir: Path) -> None:
         self.data_dir = Path(data_dir)
@@ -355,12 +498,13 @@ class Store:
         if page.timestamp_ms >= MIN_VALID_TIMESTAMP_MS and self._not_wanted(page.timestamp_ms):
             self.discarded_pages += 1
             return False
+        digest = hashlib.sha256(page.data).digest()
         cur = self.db.execute(
             "INSERT OR IGNORE INTO pages "
             "(hash, session, idx, timestamp_ms, uptime_ms, received_ms, raw) "
             "VALUES (?, ?, ?, ?, ?, ?, ?)",
             (
-                hashlib.sha256(page.data).digest(),
+                digest,
                 page.session,
                 page.index,
                 page.timestamp_ms,
@@ -369,7 +513,99 @@ class Store:
                 page.data,
             ),
         )
-        return cur.rowcount > 0
+        if cur.rowcount <= 0:
+            return False
+        # A mark with no time of its own, on a page from before the clock was set,
+        # waits for export_audio to work out when that page was.
+        page_ms = page.timestamp_ms if page.timestamp_ms >= MIN_VALID_TIMESTAMP_MS else None
+        for mark in extract_marks(page.data):
+            self._add_star(mark, digest, page_ms)
+        return True
+
+    # --- stars ---------------------------------------------------------------------
+
+    def _star_time(self, mark: Mark, page_ms: int | None) -> int | None:
+        """When a mark happened, or None if it cannot be told yet or is not to be kept."""
+        if mark.kind not in STAR_KINDS:
+            return None
+        ts = mark.ts_ms if mark.has_own_time else page_ms
+        if ts is None or self._not_wanted(ts) or (page_ms is not None and self._not_wanted(page_ms)):
+            return None
+        return ts
+
+    def _add_star(self, mark: Mark, page_hash: bytes, page_ms: int | None) -> None:
+        ts = self._star_time(mark, page_ms)
+        if ts is not None:
+            self.db.execute(
+                "INSERT OR IGNORE INTO stars (ts_ms, page_hash, count, kind, raw, created_ms) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (ts, page_hash, mark.count, mark.kind, json.dumps(mark.raw), int(time.time() * 1000)))
+
+    def _page_time(self, page_id: int, row: tuple) -> int:
+        """_resolve_times for one stored page, reading only as far as it needs to."""
+        if row[0] >= MIN_VALID_TIMESTAMP_MS:
+            return row[0]
+        uptime = row[1]
+        for later, order, same_boot in ((">", "ASC", lambda other: other >= uptime),
+                                        ("<", "DESC", lambda other: other <= uptime)):
+            for ts, other, _received in self.db.execute(
+                    f"SELECT timestamp_ms, uptime_ms, received_ms FROM pages WHERE id {later} ? ORDER BY id {order}",
+                    (page_id,)):
+                if not same_boot(other):
+                    break
+                if ts >= MIN_VALID_TIMESTAMP_MS:
+                    return ts - other + uptime
+        return row[2]
+
+    def rescan_stars(self, on_progress: Callable[[int, int], None] | None = None) -> int:
+        """Rebuild the stars from the stored pages, the source of truth. Returns how many there are.
+
+        Pages are read one at a time. Syncing may carry on meanwhile: the table is only
+        replaced at the end, in one short transaction that first reads any newer pages.
+        """
+        self.db.commit()
+        found: list[tuple[bytes, Mark, int | None]] = []
+        total = self.page_count()
+        seen = done = 0
+
+        def scan() -> None:
+            nonlocal seen, done
+            for page_id, digest, ts, uptime, received, exported, raw in self.db.execute(
+                    "SELECT id, hash, timestamp_ms, uptime_ms, received_ms, exported, raw "
+                    "FROM pages WHERE id > ? ORDER BY id", (seen,)):
+                seen = page_id
+                done += 1
+                marks = extract_marks(raw)
+                if marks:
+                    # An unset-clock page not yet exported has not had its time worked out.
+                    page_ms = (self._page_time(page_id, (ts, uptime, received))
+                               if exported or ts >= MIN_VALID_TIMESTAMP_MS else None)
+                    found.extend((digest, mark, page_ms) for mark in marks)
+                if on_progress and done % 20_000 == 0:
+                    on_progress(done, total)
+
+        scan()
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            scan()
+            created = dict(self.db.execute("SELECT ts_ms, created_ms FROM stars"))
+            self.db.execute("DELETE FROM stars")
+            for digest, mark, page_ms in found:
+                self._add_star(mark, digest, page_ms)
+            self.db.executemany("UPDATE stars SET created_ms = ? WHERE ts_ms = ?",
+                                [(made, ts) for ts, made in created.items()])
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+        return self.db.execute("SELECT COUNT(*) FROM stars").fetchone()[0]
+
+    def stars(self, start_ms: int, end_ms: int, limit: int | None = None) -> list[dict]:
+        return stars_between(self.db, start_ms, end_ms, limit)
+
+    def star_context(self, ts_ms: int, before_ms: int = STAR_BEFORE_MS, after_ms: int = STAR_AFTER_MS,
+                     extend_ms: int = STAR_LIMIT_MS) -> dict:
+        return star_context(self.db, ts_ms, before_ms, after_ms, extend_ms)
 
     def commit(self) -> None:
         self.db.commit()
@@ -414,9 +650,14 @@ class Store:
                 # Recorded before the pendant's clock was set, so this could only be
                 # checked now that its time is worked out. Not kept, like the rest.
                 finish()
+                self.db.execute("DELETE FROM stars WHERE page_hash = (SELECT hash FROM pages WHERE id = ?)",
+                                (page_id,))
                 self.db.execute("DELETE FROM pages WHERE id = ?", (page_id,))
                 self.discarded_pages += 1
                 continue
+            if _ts < MIN_VALID_TIMESTAMP_MS:  # its marks may have been waiting for this time
+                for mark in extract_marks(raw):
+                    self._add_star(mark, hashlib.sha256(raw).digest(), ts)
             frames = extract_opus_frames(raw)
             if not frames:
                 continue  # diagnostic page, or audio we could not parse; raw is kept
@@ -1229,43 +1470,82 @@ class Store:
         """What a recap of `day` (local, YYYY-MM-DD) is written from.
 
         Returns the text handed to the model, a signature that changes when the
-        day's conversations do, and how many conversations there are.
+        day's conversations or stars do, and how many conversations there are.
         """
+        return self._recap_input(day)[:3]
+
+    def _recap_input(self, day: str) -> tuple[str, str, int, list[dict]]:
+        """day_material, and the day's stars it was made from."""
         start = datetime.strptime(day, "%Y-%m-%d")
         lo, hi = int(start.timestamp() * 1000), int((start + timedelta(days=1)).timestamp() * 1000)
         rows = self.db.execute(
             "SELECT id, start_ms, end_ms, title, summary FROM conversations "
             "WHERE status = 'done' AND start_ms >= ? AND start_ms < ? ORDER BY start_ms", (lo, hi)).fetchall()
-        parts = []
+        parts = []  # (when, text), so that stars fall between the conversations in time order
         for _cid, start_ms, end_ms, title, summary in rows:
             at = datetime.fromtimestamp(start_ms / 1000).strftime("%H:%M")
             minutes = max(1, round((end_ms - start_ms) / 60000))
             points = json.loads(summary) if summary else []
-            parts.append("\n".join([f"{at}, {minutes} min: {title}", *(f"- {point}" for point in points)]))
-        signature = hashlib.sha256(json.dumps([(r[0], r[3], r[4]) for r in rows]).encode()).hexdigest()[:16]
-        return "\n\n".join(parts), signature, len(rows)
+            parts.append((start_ms, "\n".join([f"{at}, {minutes} min: {title}",
+                                               *(f"- {point}" for point in points)])))
+        stars = self._day_stars(lo, hi)
+        parts += [(star["ts"], star["material"]) for star in stars]
+        signed = [(r[0], r[3], r[4]) for r in rows]
+        if stars:  # left out otherwise, so a day without stars keeps the signature it had
+            signed = [signed, [(star["ts"], star["line_id"], star["words"]) for star in stars]]
+        signature = hashlib.sha256(json.dumps(signed).encode()).hexdigest()[:16]
+        text = "\n\n".join(text for _at, text in sorted(parts, key=lambda part: part[0]))
+        return text, signature, len(rows), stars
+
+    def _day_stars(self, lo: int, hi: int) -> list[dict]:
+        """Each star from lo up to hi, with the words around it, as a recap needs them."""
+        out, seen = [], Counter()
+        for star in self.stars(lo, hi):
+            context = self.star_context(star["ts"])
+            clock = datetime.fromtimestamp(star["ts"] / 1000).strftime("%H:%M:%S")
+            seen[clock] += 1
+            label = clock if seen[clock] == 1 else f"{clock} ({seen[clock]})"
+            ids = [line["id"] for line in context["lines"]]
+            names = dict(self.db.execute(
+                "SELECT u.id, COALESCE(s.name, 'Speaker ' || NULLIF(u.source_speaker, '')) "
+                "FROM utterances u LEFT JOIN speakers s ON s.id = u.speaker_id "
+                f"WHERE u.id IN ({','.join('?' * len(ids))})", ids))
+            said = [f"{names[u['id']]}: {u['text']}" if names.get(u["id"]) else u["text"]
+                    for u in context["lines"]]
+            anchor = ids.index(context["line"]) if context["line"] else 0
+            marker = f"[STARRED {label}]" + (f" (line {context['line']})" if context["line"] else "")
+            out.append({"ts": star["ts"], "time": clock, "label": label, "line_id": context["line"],
+                        "words": " ".join(" ".join(u["text"] for u in context["lines"]).split()),
+                        "pressed": " ".join(" ".join(u["text"] for u in context["lines"][anchor:]).split()),
+                        "material": "\n".join([marker, *(said or ["(nothing transcribed yet)"])])})
+        return out
 
     def day_recap(self, day: str) -> dict | None:
         """The saved recap of a day, marked stale if the day has changed since."""
         row = self.db.execute(
-            "SELECT headline, points, signature, made_ms FROM day_recaps WHERE day = ?", (day,)).fetchone()
+            "SELECT headline, points, signature, made_ms, starred FROM day_recaps WHERE day = ?",
+            (day,)).fetchone()
         if row is None:
             return None
-        return {"headline": row[0], "points": json.loads(row[1]), "made": row[3],
-                "stale": row[2] != self.day_material(day)[1]}
+        recap = {"headline": row[0], "points": json.loads(row[1]), "made": row[3],
+                 "stale": row[2] != self.day_material(day)[1]}
+        if row[4]:
+            recap["starred"] = json.loads(row[4])
+        return recap
 
     def recap_day(self, day: str, summarizer: Summarizer) -> dict | None:
         """Write (or rewrite) the recap of one day. None if the day has too little in it."""
-        text, signature, count = self.day_material(day)
+        text, signature, count, stars = self._recap_input(day)
         if count < MIN_RECAP_CONVERSATIONS:
             return None
         date = datetime.strptime(day, "%Y-%m-%d")
         result = summarizer.recap(f"{date:%A, %B} {date.day}, {date.year}\n\n{text}")
+        starred = reconcile_stars(result.get("starred") or [], stars)
         self.db.execute(
-            "INSERT OR REPLACE INTO day_recaps (day, headline, points, engine, signature, made_ms) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO day_recaps (day, headline, points, engine, signature, made_ms, starred) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
             (day, result["headline"], json.dumps(result["points"]), summarizer.name, signature,
-             int(time.time() * 1000)))
+             int(time.time() * 1000), json.dumps(starred) if starred else None))
         self.db.commit()
         return self.day_recap(day)
 
@@ -1352,6 +1632,7 @@ class Store:
             (lo_ms, hi_ms),
         ).fetchall()
         events = self.events_between(rows[0][1], max(row[2] for row in rows)) if rows else []
+        marked = starred_conversations(self.db, lo_ms, hi_ms)
         out = []
         for cid, start_ms, end_ms, title, summary, notes in rows:
             (line_count,) = self.db.execute(
@@ -1364,6 +1645,7 @@ class Store:
                                     "location": event.location, "people": list(event.people)},
                 "id": cid, "start": start_ms, "end": end_ms, "title": title,
                 "summary": json.loads(summary or "[]"),
+                "stars": marked.get(cid, []),  # when the moments marked in it were
                 "notes": json.loads(notes) if notes is not None else None,  # None: not written yet
                 "lines": line_count,
                 "sections": [
